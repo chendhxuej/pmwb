@@ -1,5 +1,7 @@
 from datetime import date
+import json
 
+import pytest
 from fastapi.testclient import TestClient
 
 from db.models import PmwbDevTicket, SentEmail
@@ -441,6 +443,54 @@ def test_stats_contains_new_keys(client: TestClient, db):
     assert "dev" in data
     assert "closed" in data
     assert "paused" in data
+
+
+# ---------------------------------------------------------------------------
+# 已作废终态（2026-11-29）：任何状态可进入，进入后不可逆
+# ---------------------------------------------------------------------------
+_REQ_STATUSES = ("proposed", "accepted", "dev", "partial_live", "live_failed", "closed", "paused")
+
+
+@pytest.mark.parametrize("src", _REQ_STATUSES)
+def test_any_status_can_be_cancelled(client: TestClient, db, src):
+    """任何状态（含终态 closed 已上线）都可以进入「已作废」。"""
+    rid = f"REQ-CXL-{src}"
+    _create_sent_email(db, req_id=rid, req_name=rid)
+    RequirementExtFactory.create(db, req_id=rid, status=src)
+    resp = client.put(f"/api/v1/requirements/{rid}", json={"status": "cancelled"})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["data"]["ext"]["status"] == "cancelled"
+
+
+def test_cancelled_is_terminal(client: TestClient, db):
+    """「已作废」不可逆：不能改回任何状态。"""
+    rid = "REQ-CXL-TERM"
+    _create_sent_email(db, req_id=rid, req_name=rid)
+    RequirementExtFactory.create(db, req_id=rid, status="cancelled")
+    for target in _REQ_STATUSES:
+        resp = client.put(f"/api/v1/requirements/{rid}", json={"status": target})
+        assert resp.status_code == 400, f"cancelled → {target} 应被拒绝"
+
+
+def test_stats_contains_cancelled(client: TestClient, db):
+    rid = "REQ-CXL-STAT"
+    _create_sent_email(db, req_id=rid, req_name=rid)
+    RequirementExtFactory.create(db, req_id=rid, status="cancelled")
+    resp = client.get("/api/v1/requirements/stats")
+    assert resp.status_code == 200
+    assert resp.json()["data"]["cancelled"] >= 1
+
+
+def test_cancelled_excluded_from_urge(db):
+    """作废需求不再继续开发 → 不进团队评估催办列表。"""
+    from services.requirement import requirement_service
+
+    rid = "REQ-CXL-URGE"
+    _create_sent_email(db, req_id=rid, req_name=rid, workload=None)
+    RequirementExtFactory.create(db, req_id=rid, status="cancelled")
+    requirement_service.get_evaluations(db, rid)  # 从 sent_emails 播种未完成评估行
+    groups = requirement_service.pending_by_sa(db)
+    assert rid not in json.dumps(groups, ensure_ascii=False, default=str)
 
 
 # ---------------------------------------------------------------------------

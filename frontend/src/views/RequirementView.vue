@@ -441,7 +441,7 @@ const page = ref(1)
 const pageSize = ref(20)
 const tableLoading = ref(false)
 const query = reactive({ keyword: '', status: '', priority: '' })
-const stats = ref({ total: 0, proposed: 0, accepted: 0, dev: 0, closed: 0, paused: 0, involved: 0 })
+const stats = ref({ total: 0, proposed: 0, accepted: 0, dev: 0, closed: 0, paused: 0, cancelled: 0, involved: 0 })
 
 // 团队评估展开行数据
 const evaluationsMap = ref({})       // { [req_id]: [...] }
@@ -454,6 +454,7 @@ const statsItems = computed(() => [
   { label: '开发中', value: stats.value.dev },
   { label: '已上线', value: stats.value.closed },
   { label: '已暂停', value: stats.value.paused },
+  { label: '已作废', value: stats.value.cancelled },
   { label: '涉及开发', value: stats.value.involved },
 ])
 

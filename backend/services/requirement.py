@@ -804,6 +804,7 @@ class RequirementService:
             "live_failed": status_map.get("live_failed", 0),
             "closed": status_map.get("closed", 0),
             "paused": status_map.get("paused", 0),
+            "cancelled": status_map.get("cancelled", 0),
             "involved": involved,
             "dev_ticket_missing": dev_ticket_missing,
         }
@@ -983,11 +984,12 @@ class RequirementService:
         才算评估未完成、进入待催办；「已复核」（review_workload 非空，含复核为 0
         即"评估不需要开发"的情况）一律不催办，与前端「按系统/团队评估」状态列口径对齐。
         每条未完成行按 (req_id, sa_name) 去重。
-        需求已关闭/暂停（pmwb_requirement_ext.status 为 closed/paused）不催办。
+        需求已关闭/暂停/作废（pmwb_requirement_ext.status 为
+        closed/paused/cancelled）不催办；作废=不再继续开发，同属终止催办。
         """
         closed_ids = set(
             r[0] for r in db.query(PmwbRequirementExt.req_id)
-            .filter(PmwbRequirementExt.status.in_(["closed", "paused"]))
+            .filter(PmwbRequirementExt.status.in_(["closed", "paused", "cancelled"]))
             .all()
         )
         rows = (

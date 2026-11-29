@@ -73,13 +73,7 @@
               <template #prefix><el-icon><Tickets /></el-icon></template>
             </EnlargeInput>
             <el-select v-model="reqStatus" placeholder="跟踪状态" clearable class="w-s" @change="handleReqSearch">
-              <el-option label="建议中" value="proposed" />
-              <el-option label="已采纳" value="accepted" />
-              <el-option label="开发中" value="dev" />
-              <el-option label="部分上线" value="partial_live" />
-              <el-option label="上线失败" value="live_failed" />
-              <el-option label="已上线" value="closed" />
-              <el-option label="暂停" value="paused" />
+              <el-option v-for="s in requirementStatusOptions" :key="s.value" :label="s.label" :value="s.value" />
             </el-select>
             <el-select v-model="reqPriority" placeholder="优先级" clearable class="w-xs" @change="handleReqSearch">
               <el-option label="P0" value="P0" />
@@ -564,10 +558,7 @@
                     <div style="grid-column: span 6">
                       <el-form-item label="跟踪状态">
                         <el-select v-model="current.status" style="width:100%">
-                          <el-option label="建议中" value="proposed" /><el-option label="已采纳" value="accepted" />
-                          <el-option label="开发中" value="dev" /><el-option label="部分上线" value="partial_live" />
-                          <el-option label="上线失败" value="live_failed" /><el-option label="已上线" value="closed" />
-                          <el-option label="暂停" value="paused" />
+                          <el-option v-for="s in requirementStatusOptions" :key="s.value" :label="s.label" :value="s.value" />
                         </el-select>
                       </el-form-item>
                     </div>
@@ -1436,10 +1427,7 @@
         </el-form-item>
         <el-form-item label="跟踪状态">
           <el-select v-model="reqForm.status" style="width:100%">
-            <el-option label="建议中" value="proposed" /><el-option label="已采纳" value="accepted" />
-            <el-option label="开发中" value="dev" /><el-option label="部分上线" value="partial_live" />
-            <el-option label="上线失败" value="live_failed" /><el-option label="已上线" value="closed" />
-            <el-option label="暂停" value="paused" />
+            <el-option v-for="s in requirementStatusOptions" :key="s.value" :label="s.label" :value="s.value" />
           </el-select>
         </el-form-item>
         <el-form-item label="期望版本日"><el-date-picker v-model="reqForm.version_required_date" type="date" value-format="YYYY-MM-DD" style="width:100%" placeholder="选择日期" /></el-form-item>
@@ -1598,7 +1586,7 @@ import {
 // 系统别名映射的只读数据源（维护入口在人员中台）
 import { getOrgMappingIndex, getTargetSystemOptions } from '@/api/basicData.js'
 import { downloadWithAuth, fetchBlobUrl, revokeBlobUrl } from '@/utils/download.js'
-import { domainStatuses, getStatusMeta } from '@/constants/statusConfig.js'
+import { domainOptions, domainStatuses, getStatusMeta, toneToTagType } from '@/constants/statusConfig.js'
 import {
   getActiveOptimizations, getActiveOptimizationStats, createActiveOptimization, updateActiveOptimization, deleteActiveOptimization,
 } from '@/api/active_optimization'
@@ -1611,6 +1599,8 @@ const reqKeyword = ref('')
 const reqIdFilter = ref('')
 const devTicketNoFilter = ref('')
 const reqStatus = ref('')
+// 需求状态选项唯一源 = 后端注册表 requirement 域（不再在本页硬编码三份）
+const requirementStatusOptions = computed(() => domainOptions('requirement'))
 const reqPriority = ref('')
 // 需求分类（唯一真相源 pmwb_requirement_category，工单落中文名）
 const reqCategory = ref('')
@@ -3214,10 +3204,11 @@ function priorityClass(p) {
   return { P0: 'red', P1: 'amber', P2: 'blue', P3: 'gray' }[p] || 'gray'
 }
 function statusType(s) {
-  return { proposed: 'info', accepted: 'warning', dev: 'primary', partial_live: 'warning', live_failed: 'danger', closed: 'success', paused: 'info' }[s] || 'info'
+  // 唯一源 = 状态注册表 requirement 域（原本地映射是第四份硬编码，作废态会漏）
+  return toneToTagType(getStatusMeta('requirement', s).tone)
 }
 function statusLabel(s) {
-  return { proposed: '建议中', accepted: '已采纳', dev: '开发中', partial_live: '部分上线', live_failed: '上线失败', closed: '已上线', paused: '暂停' }[s] || s || '建议中'
+  return s ? getStatusMeta('requirement', s).label : '建议中'
 }
 function priorityType(p) {
   return { P0: 'danger', P1: 'warning', P2: '', P3: 'info' }[p] || ''

@@ -211,24 +211,31 @@ _ACTIVE_OPTIMIZATION = DomainDef(
     ),
 )
 
+# 2026-11-29：新增「已作废」终态（老大确认）——语义=需求工单不再继续开发。
+# 铁律：任何状态（含已上线 closed）均可进入 cancelled；进入后不可逆（终态 allowed_next=()）。
+# 因此每一个源状态的 allowed_next 都必须显式带上 cancelled，包括 closed。
 _REQUIREMENT = DomainDef(
     key="requirement",
     label="需求",
     writable=False,   # 需求状态在需求模块维护
     statuses=(
         StatusDef("proposed", "建议中", "neutral", "pending",
-                  allowed_next=("accepted", "dev", "closed", "paused")),
+                  allowed_next=("accepted", "dev", "closed", "paused", "cancelled")),
         StatusDef("accepted", "已受理", "primary", "in_progress",
-                  allowed_next=("dev", "closed")),
+                  allowed_next=("dev", "closed", "cancelled")),
         StatusDef("dev", "开发中", "warning", "in_progress",
-                  allowed_next=("partial_live", "live_failed", "closed", "paused")),
+                  allowed_next=("partial_live", "live_failed", "closed", "paused", "cancelled")),
         StatusDef("partial_live", "部分上线", "warning", "in_progress",
-                  allowed_next=("closed", "live_failed", "dev")),
+                  allowed_next=("closed", "live_failed", "dev", "cancelled")),
         StatusDef("live_failed", "上线失败", "danger", "blocked", sensitive=True,
-                  allowed_next=("dev", "paused")),
-        StatusDef("closed", "已上线", "success", "done", is_terminal=True),
+                  allowed_next=("dev", "paused", "cancelled")),
+        StatusDef("closed", "已上线", "success", "done", is_terminal=True,
+                  allowed_next=("cancelled",)),  # 终态但允许作废，见上方说明
         StatusDef("paused", "已暂停", "danger", "blocked", sensitive=True,
-                  allowed_next=("proposed", "accepted", "dev")),
+                  allowed_next=("proposed", "accepted", "dev", "cancelled")),
+        StatusDef("cancelled", "已作废", "neutral", "blocked", is_terminal=True,
+                  allowed_next=(),
+                  description="需求工单不再继续开发；任何状态均可进入，进入后不可逆"),
     ),
 )
 
@@ -253,6 +260,9 @@ _REQUIREMENT_DELIVERY = DomainDef(
         StatusDef("dev", "开发中", "warning", "in_progress"),
         StatusDef("closed", "已上线", "success", "done", is_terminal=True),
         StatusDef("paused", "暂停", "warning", "blocked"),
+        # 与 requirement 域同值同义：需求交付页徽标用本域渲染，缺此值会显示英文原文
+        StatusDef("cancelled", "已作废", "neutral", "blocked", is_terminal=True,
+                  description="需求工单不再继续开发；与 requirement 域同值同义"),
     ),
 )
 

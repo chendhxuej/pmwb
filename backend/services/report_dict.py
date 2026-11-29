@@ -15,6 +15,7 @@ REQUIREMENT_STATUS: Dict[str, str] = {
     "dev": "开发中",
     "closed": "已上线",
     "paused": "已暂停",
+    "cancelled": "已作废",
 }
 
 # 需求个人优先级：含自由文本（集团需求/紧急需求），需兜底

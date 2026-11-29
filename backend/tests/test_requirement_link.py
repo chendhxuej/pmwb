@@ -63,6 +63,19 @@ def test_status_mirror_all_states_bypasses_allowed_next(db):
     assert db.query(PmwbRequirementExt).filter(PmwbRequirementExt.req_id == "L-B").first().status == "proposed"
 
 
+def test_status_mirror_cancelled_from_closed(db):
+    """主工单已上线 → 作废：从工单（同为终态 closed）必须同步作废（全状态镜像）。"""
+    _seed(db, "L-C1")
+    _seed(db, "L-C2")
+    db.add(PmwbRequirementExt(req_id="L-C1", status="closed"))
+    db.add(PmwbRequirementExt(req_id="L-C2", status="closed"))
+    db.commit()
+    requirement_service.set_link(db, "L-C1", "L-C2")
+    requirement_service.update_ext(db, "L-C1", {"status": "cancelled"})
+    db.expire_all()
+    assert db.query(PmwbRequirementExt).filter(PmwbRequirementExt.req_id == "L-C2").first().status == "cancelled"
+
+
 def test_status_mirror_does_not_run_without_status_change(db):
     _seed(db, "L-A")
     _seed(db, "L-B")

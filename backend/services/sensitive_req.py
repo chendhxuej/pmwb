@@ -392,6 +392,17 @@ class SensitiveReqService:
                 stats["updated"] += 1
             stats["sensitive"] += 1
 
+            # ── 需求作废（不再继续开发）→ 退出跟踪，不复活 ──────
+            # 必须在 closed 分支之前：作废是人工意志，优先级高于上线闭环/超期判定。
+            if ext.status == "cancelled":
+                if row and row.track_status in OPEN_TRACK_STATUSES:
+                    row.track_status = "dropped"
+                    row.is_sensitive = 0
+                    row.removed_at = started
+                    row.updated_at = started
+                    stats["removed"] += 1
+                continue
+
             # ── 上线闭环：需求已 closed → resolved ─────────────
             if ext.status == "closed":
                 if row.track_status in OPEN_TRACK_STATUSES:
@@ -996,7 +1007,7 @@ class SensitiveReqService:
             deadline_missed = bool(
                 ext.version_required_date
                 and ext.version_required_date < today
-                and ext.status != "closed"
+                and ext.status not in ("closed", "cancelled")
                 and track.track_status != "resolved"
             )
             tr_status = status_registry.get_status(TRACK_DOMAIN, track.track_status)

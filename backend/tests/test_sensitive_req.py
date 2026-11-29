@@ -114,6 +114,27 @@ def test_sync_closed_req_resolves(db):
     assert row.track_status == "resolved"
 
 
+def test_sync_cancelled_req_drops(db):
+    """作废需求不再继续开发 → 退出敏感跟踪且不复活。"""
+    _ext(db, "REQ-A", priority="P0")
+    sensitive_req_service.sync(db)
+    row = db.query(PmwbSensitiveReqTrack).filter_by(req_id="REQ-A").first()
+    assert row.track_status == "active"
+
+    ext = db.query(PmwbRequirementExt).filter_by(req_id="REQ-A").first()
+    ext.status = "cancelled"
+    db.commit()
+    stats = sensitive_req_service.sync(db)
+    db.refresh(row)
+    assert row.track_status == "dropped"
+    assert row.is_sensitive == 0
+    assert stats["removed"] >= 1
+
+    sensitive_req_service.sync(db)  # 再同步不复活
+    db.refresh(row)
+    assert row.track_status == "dropped"
+
+
 def test_sync_demote_on_priority_down(db):
     _ext(db, "REQ-A", priority="P0")
     sensitive_req_service.sync(db)

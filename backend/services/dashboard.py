@@ -126,6 +126,7 @@ _REQ_STATUS_CN = {
     "dev": "开发中",
     "closed": "已上线",
     "paused": "已暂停",
+    "cancelled": "已作废",
 }
 
 

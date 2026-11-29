@@ -99,6 +99,7 @@ export const MODULE_STATUS = {
     live_failed: { label: '上线失败', tone: 'danger' },
     closed: { label: '已上线', tone: 'success' },
     paused: { label: '已暂停', tone: 'danger', sensitive: true },
+    cancelled: { label: '已作废', tone: 'neutral' },
   },
 
   // 需求分组（RequirementGroupView）—— closed=已关闭(info)，与需求主视图语义不同！
@@ -118,6 +119,7 @@ export const MODULE_STATUS = {
     live_failed: { label: '上线失败', tone: 'danger' },
     closed: { label: '已上线', tone: 'success' },
     paused: { label: '暂停', tone: 'warning' },
+    cancelled: { label: '已作废', tone: 'neutral' },
   },
 
   // 需求交付 - 版本状态（RequirementDeliveryView version.status）
