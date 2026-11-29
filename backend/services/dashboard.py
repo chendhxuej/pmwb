@@ -822,7 +822,7 @@ class DashboardService:
         )
         _REQ_STATUS_LABEL = {
             "proposed": "待排期", "accepted": "评审中", "dev": "开发中",
-            "closed": "已上线", "paused": "已暂停",
+            "closed": "已上线", "paused": "已暂停", "cancelled": "已作废",
         }
         req_dist = [DistributionItem(name=_REQ_STATUS_LABEL.get(s, s), value=c) for s, c in req_status_counts]
 

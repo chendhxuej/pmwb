@@ -310,8 +310,8 @@ class ReportDataCollector:
             req_delivered = _date_of(_g(r, "delivered_date"))
             go_live = req_delivered or ticket_go_live
 
-            # 数据过滤：排除已挂起/已暂停的数据（按用户要求）
-            if status in ("paused", "suspended"):
+            # 数据过滤：排除已挂起/已暂停/已作废的数据（按用户要求）
+            if status in ("paused", "suspended", "cancelled"):
                 continue
 
             # 范围判定：本期是否发生过状态/数据更新；已完成需求（delivered_date 在周期前）排除

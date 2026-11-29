@@ -355,6 +355,19 @@ class SensitiveReqService:
                     stats["demoted"] += 1
                 continue
 
+            # ── 需求作废（不再继续开发）→ 退出跟踪，不复活 ──────
+            # 必须在入池判定/上线闭环之前：作废是人工意志，优先级最高；
+            # 且 is_sensitive 必须无条件归零，否则二次 sync 会在前面把标记改回 1。
+            if ext.status == "cancelled":
+                if row:
+                    row.is_sensitive = 0
+                    if row.track_status in OPEN_TRACK_STATUSES:
+                        row.track_status = "dropped"
+                        row.removed_at = started
+                        row.updated_at = started
+                        stats["removed"] += 1
+                continue
+
             # judge_reason 单值优先级：lock > 级别命中(R1) > 超期风险(R5)，不拼接
             code = levels.normalize_priority(ext.priority)
             level_hit = levels.is_high_level(ext.priority)
@@ -391,17 +404,6 @@ class SensitiveReqService:
                 row.updated_at = started
                 stats["updated"] += 1
             stats["sensitive"] += 1
-
-            # ── 需求作废（不再继续开发）→ 退出跟踪，不复活 ──────
-            # 必须在 closed 分支之前：作废是人工意志，优先级高于上线闭环/超期判定。
-            if ext.status == "cancelled":
-                if row and row.track_status in OPEN_TRACK_STATUSES:
-                    row.track_status = "dropped"
-                    row.is_sensitive = 0
-                    row.removed_at = started
-                    row.updated_at = started
-                    stats["removed"] += 1
-                continue
 
             # ── 上线闭环：需求已 closed → resolved ─────────────
             if ext.status == "closed":

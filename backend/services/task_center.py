@@ -397,11 +397,11 @@ class TaskCenterService:
             for r in db.query(PmwbRequirementExt.req_id, PmwbRequirementExt.status).all()
             if r[0] in sent_req_ids
         }
-        # 需求级终态集合（已关闭/暂停的不催办）
+        # 需求级终态集合（已关闭/暂停/作废的不催办）
         closed_ids = {
             rid
             for rid in sent_req_ids
-            if ext_status.get(rid, "proposed") in ("closed", "paused")
+            if ext_status.get(rid, "proposed") in ("closed", "paused", "cancelled")
         }
 
         rows = (

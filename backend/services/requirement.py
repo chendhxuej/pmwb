@@ -543,6 +543,10 @@ class RequirementService:
             target_ext = PmwbRequirementExt(req_id=row.linked_req_id)
             db.add(target_ext)
         target_old = target_ext.status or self.DEFAULT_STATUS
+        # 2026-11-29：作废是终态，镜像不得把已作废的从工单复活。
+        # 从工单可被单独作废（无下游不反向传播）；主工单后续变更不能覆盖它。
+        if target_old == "cancelled":
+            return
         if target_old == new_status:
             return
         target_ext.status = new_status

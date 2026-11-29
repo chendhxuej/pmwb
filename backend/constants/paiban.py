@@ -71,7 +71,7 @@ WATCHED_FIELDS = (
 
 # ── pb-2 候选池 ────────────────────────────────────────────────
 TICKET_TYPES = (("req", "需求"), ("bug", "BUG"))
-REQ_CLOSED_STATUSES = ("closed", "paused")          # 源需求：已上线 / 已暂停
+REQ_CLOSED_STATUSES = ("closed", "paused", "cancelled")  # 源需求：已上线 / 已暂停 / 已作废
 BUG_CLOSED_STATUSES = ("resolved", "closed", "suspended")  # 源工单：已解决/已关闭/已挂起
 BUG_CATEGORY_KEYS = ("bug",)                        # 问题大类=BUG（或子类 bug）
 BUG_PRIORITY_KEYS = ("P0", "P1")

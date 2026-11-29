@@ -284,7 +284,7 @@ def collect(db, start: date, end: date, overdue_days: int = OVERDUE_DAYS_DEFAULT
 
     for r in rows:
         status = r.status or ""
-        if status in ("paused", "suspended") or _is_dropped(r):
+        if status in ("paused", "suspended", "cancelled") or _is_dropped(r):
             continue
         req_id = r.req_id or ""
         req_name = (r.req_name or "").strip() or req_id

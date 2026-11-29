@@ -133,6 +133,7 @@ def test_sync_cancelled_req_drops(db):
     sensitive_req_service.sync(db)  # 再同步不复活
     db.refresh(row)
     assert row.track_status == "dropped"
+    assert row.is_sensitive == 0  # 二次 sync 不得把敏感标记改回 1
 
 
 def test_sync_demote_on_priority_down(db):

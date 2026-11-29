@@ -76,6 +76,18 @@ def test_status_mirror_cancelled_from_closed(db):
     assert db.query(PmwbRequirementExt).filter(PmwbRequirementExt.req_id == "L-C2").first().status == "cancelled"
 
 
+def test_mirror_never_revives_cancelled_target(db):
+    """从工单单独作废后，主工单后续变更不得覆盖（作废终态不可逆）。"""
+    _seed(db, "L-C3")
+    _seed(db, "L-C4")
+    db.add(PmwbRequirementExt(req_id="L-C4", status="cancelled"))
+    db.commit()
+    requirement_service.set_link(db, "L-C3", "L-C4")
+    requirement_service.update_ext(db, "L-C3", {"status": "dev"})
+    db.expire_all()
+    assert db.query(PmwbRequirementExt).filter(PmwbRequirementExt.req_id == "L-C4").first().status == "cancelled"
+
+
 def test_status_mirror_does_not_run_without_status_change(db):
     _seed(db, "L-A")
     _seed(db, "L-B")

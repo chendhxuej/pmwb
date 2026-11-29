@@ -3204,11 +3204,11 @@ function priorityClass(p) {
   return { P0: 'red', P1: 'amber', P2: 'blue', P3: 'gray' }[p] || 'gray'
 }
 function statusType(s) {
-  // 唯一源 = 状态注册表 requirement 域（原本地映射是第四份硬编码，作废态会漏）
-  return toneToTagType(getStatusMeta('requirement', s).tone)
+  // 唯一源 = 状态注册表 requirement_delivery 域，与本页徽标同域（原本地映射是第四份硬编码）
+  return toneToTagType(getStatusMeta('requirement_delivery', s).tone)
 }
 function statusLabel(s) {
-  return s ? getStatusMeta('requirement', s).label : '建议中'
+  return s ? getStatusMeta('requirement_delivery', s).label : '建议中'
 }
 function priorityType(p) {
   return { P0: 'danger', P1: 'warning', P2: '', P3: 'info' }[p] || ''
