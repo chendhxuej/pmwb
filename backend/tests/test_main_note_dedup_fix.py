@@ -570,3 +570,38 @@ def test_keepalive_detects_db_path_when_filename_has_no_space(db, vault_tmp):
     assert len(result["errors"]) == 0
     after = read_markdown(rel)
     assert "## 1. 功能概述" in after
+
+
+
+def test_keepalive_skips_restructure_for_capability_domain(db, vault_tmp):
+    """公共能力笔记保活不做结构重排——老大 2026-11-29 定调保留各自结构。"""
+    from services import knowledge_link_service as kls
+    _seed_domain(db, "cap-t", "测试能力", "公共能力")
+    domain = db.query(PmwbBusinessDomain).filter_by(domain_code="cap-t").first()
+    rel = "01-业务知识/公共能力/测试能力/测试能力 业务知识主笔记.md"
+    full = vault_tmp / rel
+    full.parent.mkdir(parents=True, exist_ok=True)
+    # 故意错乱结构（H1 在中部）——保活不应把它重排
+    seed = "## 1. 能力介绍\n人工内容\n# 测试能力 业务知识主笔记\n## 2. 关键规则\n规则内容\n"
+    full.write_text(seed, encoding="utf-8")
+    kls._repair_damaged_main_note(db, domain, rel)
+    assert read_markdown(rel) == seed, "公共能力保活重排了结构（应跳过）"
+
+
+def test_capability_domain_still_rebuilds_index(db, vault_tmp):
+    """公共能力跳过结构重排，但 §7/§8 自动区仍由保活回填。"""
+    from db.models import PmwbKnowledgeItem
+    from services import knowledge_link_service as kls
+    _seed_domain(db, "cap-idx", "索引能力", "公共能力")
+    rel = "01-业务知识/公共能力/索引能力/索引能力 业务知识主笔记.md"
+    full = vault_tmp / rel
+    full.parent.mkdir(parents=True, exist_ok=True)
+    full.write_text("# 索引能力 业务知识主笔记\n\n## 7. 关联过程性内容索引\n\n", encoding="utf-8")
+    db.add(PmwbKnowledgeItem(
+        item_id="K-IDX", title="索引能力 业务知识主笔记", category="product",
+        sub_category="主笔记", tags="业务知识", obsidian_path=rel,
+        source_type="manual", source_id="cap-idx", domain_code="cap-idx", note_type="main",
+    ))
+    db.commit()
+    assert kls.rebuild_main_note_section7(db, "cap-idx") is True
+    assert "## 7. 关联过程性内容索引" in read_markdown(rel)

@@ -1366,7 +1366,15 @@ def _repair_damaged_main_note(db: Session, domain: PmwbBusinessDomain, obsidian_
     旧实现把模板块与用户块按标题拼接，会丢 frontmatter、把 H1 挤到中部、
     复制 AUTO 块——全库保活每次都把已修好的文件再次搞乱。
     统一走 restructure_main_note_content（已规范则幂等短路）；§7/§8 由调用方 rebuild。
+
+    公共能力例外（2026-11-29）：公共能力笔记保留各自的「功能介绍说明」原始结构，
+    不套统一模板重排。老大明确本轮统一模板调整失败、GIMS 被改废需恢复原始；
+    保活若继续 restructure 会把恢复的原始结构再次打散。新建公共能力领域由
+    _sync_create_vault 直接落标准模板，不依赖保活。§7/§8 自动区仍由调用方回填。
     """
+    # 公共能力：跳过结构重排，只让调用方 rebuild §7/§8 自动区。
+    if _op.group_alias(domain.domain_group) == "capability":
+        return
     existing_content = read_markdown(obsidian_rel_path)
     if not existing_content:
         return
