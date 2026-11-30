@@ -6,6 +6,8 @@
 3. §10 关联系统与接口在新笔记中存在且可被解析
 4. 平台/能力模板与业务模板章节数不同，互不串用
 """
+from pathlib import Path
+
 import pytest
 
 from db.models import PmwbBusinessDomain, PmwbKnowledgeItem
@@ -70,3 +72,25 @@ def test_section_kind_label_consistent(db, vault_tmp):
     kinds = {s["kind"] for s in res["sections"]}
     assert kinds <= {"baseline", "auto", "system"}
     assert all(s["kind_label"] for s in res["sections"])
+
+
+def test_main_note_embeds_return_data_urls(db, vault_tmp):
+    """主笔记里的 Obsidian 图片嵌入应随接口返回 data URL，原文保持不变。"""
+    rel = _seed(db, "imgd", "图片领域", "商客业务")
+    flow_dir = vault_tmp / Path(rel).parent / "流程图"
+    flow_dir.mkdir(parents=True, exist_ok=True)
+    (flow_dir / "test.svg").write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"></svg>',
+        encoding="utf-8",
+    )
+    note_path = vault_tmp / rel
+    note_path.write_text(
+        note_path.read_text(encoding="utf-8") + "\n\n![[流程图/test.svg]]\n",
+        encoding="utf-8",
+    )
+
+    res = kls.get_main_note_structured(db, "imgd")
+    key = "流程图/test.svg"
+    assert key in res["assets"]
+    assert res["assets"][key].startswith("data:image/svg+xml;base64,")
+    assert "![[流程图/test.svg]]" in res["content"]

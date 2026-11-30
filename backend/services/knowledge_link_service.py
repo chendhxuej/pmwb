@@ -10,6 +10,7 @@
 与 services/knowledge_link.py（早期版本，按「## 关联对象」章节同步）并存，
 本模块是 spec 要求的标准实现，routers 新增端点调用本模块。
 """
+import base64
 import json
 import logging
 import os
@@ -17,6 +18,7 @@ import re
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Dict, List, Optional
+from urllib.parse import unquote
 
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -39,6 +41,7 @@ from db.models import (
 from utils.obsidian import (
     append_or_replace_section,
     extract_section,
+    get_vault_path,
     parse_title,
     read_frontmatter,
     read_markdown,
@@ -629,6 +632,72 @@ def _sections_for_group(group: str):
     return _op.MAIN_NOTE_SECTIONS.get(alias, _op.MAIN_NOTE_SECTIONS["general"])
 
 
+# 主笔记内嵌图片：只允许常见图片格式，杜绝把任意 vault 文件当静态资源外发。
+_MAIN_NOTE_IMAGE_MIME = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".bmp": "image/bmp",
+    ".svg": "image/svg+xml",
+    ".webp": "image/webp",
+}
+
+
+def _resolve_main_note_image(note_path: Path, target: str) -> Optional[Path]:
+    """把 Obsidian/Markdown 图片相对路径解析为 vault 内的合法图片文件。"""
+    rel = unquote((target or "").split("|", 1)[0].strip().replace("\\", "/").lstrip("/"))
+    if not rel or ".." in Path(rel).parts:
+        return None
+    suffix = Path(rel).suffix.lower()
+    if suffix not in _MAIN_NOTE_IMAGE_MIME:
+        return None
+    vault = get_vault_path().resolve()
+    candidates = [note_path.parent / rel, vault / rel]
+    for candidate in candidates:
+        try:
+            resolved = candidate.resolve()
+        except OSError:
+            continue
+        if resolved != vault and vault not in resolved.parents:
+            continue
+        if resolved.is_file():
+            return resolved
+    return None
+
+
+def _collect_main_note_assets(content: str, obsidian_path: str) -> Dict[str, str]:
+    """收集主笔记引用的图片，转为 data URL，供前端 v-html 直接渲染。
+
+    前端主笔记 tab 使用 marked.parse 渲染 Markdown，不认识 Obsidian 的
+    `![[...]]` 语法；同时 /api/* 走 JWT 鉴权，<img src> 无法携带 Authorization。
+    因此读取主笔记时把图片以 data URL 随响应返回，前端仅做语法替换。
+    """
+    if not content:
+        return {}
+    note_path = get_vault_path() / str(obsidian_path or "").replace("\\", "/")
+    targets: List[str] = []
+    for raw in re.findall(r"!\[\[([^\]]+)\]\]", content):
+        targets.append(raw.split("|", 1)[0].strip())
+    for raw in re.findall(r"!\[[^\]]*\]\(([^)]+)\)", content):
+        target = raw.strip().split()[0] if raw.strip() else ""
+        if re.match(r"^(https?:|data:|#)", target, flags=re.I) or target.startswith("/"):
+            continue
+        targets.append(target)
+
+    assets: Dict[str, str] = {}
+    for target in targets:
+        if not target or target in assets:
+            continue
+        image = _resolve_main_note_image(note_path, target)
+        if not image:
+            continue
+        mime = _MAIN_NOTE_IMAGE_MIME[image.suffix.lower()]
+        encoded = base64.b64encode(image.read_bytes()).decode("ascii")
+        assets[target] = f"data:{mime};base64,{encoded}"
+    return assets
+
+
 def get_main_note_structured(db: Session, domain_code: str) -> Dict:
     """读取某业务领域主笔记，按标准结构返回分章节内容。
 
@@ -643,7 +712,7 @@ def get_main_note_structured(db: Session, domain_code: str) -> Dict:
         .first()
     )
     if not item or not item.obsidian_path:
-        return {"domain_code": domain_code, "title": "", "obsidian_path": "", "sections": []}
+        return {"domain_code": domain_code, "title": "", "obsidian_path": "", "sections": [], "assets": {}}
 
     domain = db.query(PmwbBusinessDomain).filter(
         PmwbBusinessDomain.domain_code == domain_code
@@ -692,7 +761,8 @@ def get_main_note_structured(db: Session, domain_code: str) -> Dict:
         "title": item.title or "",
         "obsidian_path": item.obsidian_path,
         "sections": sections,
-        "content": content,  # 完整 markdown 内容，供前端分段渲染
+        "content": content,  # 完整 markdown 原文，编辑框使用
+        "assets": _collect_main_note_assets(content, item.obsidian_path),  # 图片 data URL，渲染使用
     }
 
 

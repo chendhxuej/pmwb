@@ -175,6 +175,7 @@ const props = defineProps({
 const loading = ref(false)
 const detail = ref({})
 const bibleContent = ref('') // 存储原始完整内容（Obsidian 笔记原文，直出展示）
+const bibleAssets = ref({}) // 主笔记内嵌图片 data URL（后端随主笔记返回）
 const bibleLoading = ref(false)
 const sections = ref([]) // 仍在「自动区状态」tab 复用（章节级元数据）
 const relations = ref([])
@@ -221,9 +222,31 @@ const ruleGrouped = computed(() => {
     .sort((a, b) => b.rules.length - a.rules.length)
 })
 
-function renderMarkdown(md) {
+function resolveBibleAssetUrl(target, assets) {
+  const key = String(target || '').trim()
+  return assets?.[key] || key
+}
+
+// Obsidian `![[...]]` 与相对路径图片在 marked 中不会渲染；
+// 后端已把 vault 图片转成 data URL，这里只做语法替换，不改动原文/编辑框。
+function normalizeBibleImages(md, assets) {
   if (!md) return ''
-  return marked.parse(md)
+  return md
+    .replace(/!\[\[([^\]]+)\]\]/g, (full, raw) => {
+      const target = raw.split('|')[0].trim()
+      const url = resolveBibleAssetUrl(target, assets)
+      return url === target ? full : `![](${url})`
+    })
+    .replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (full, alt, rawTarget) => {
+      const target = rawTarget.trim().split(/\s+/)[0]
+      const url = resolveBibleAssetUrl(target, assets)
+      return url === target ? full : `![${alt}](${url})`
+    })
+}
+
+function renderMarkdown(md, assets = bibleAssets.value) {
+  if (!md) return ''
+  return marked.parse(normalizeBibleImages(md, assets))
 }
 
 async function loadDetail() {
@@ -249,10 +272,12 @@ async function loadBible() {
   try {
     const res = await productBibleApi.getMainNote(props.code)
     bibleContent.value = res?.content || ''
+    bibleAssets.value = res?.assets || {}
     sections.value = Array.isArray(res?.sections) ? res.sections : []
     mainNoteItemId.value = res?.item_id || null
   } catch {
     bibleContent.value = ''
+    bibleAssets.value = {}
     sections.value = []
   } finally {
     bibleLoading.value = false
