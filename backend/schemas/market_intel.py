@@ -104,6 +104,12 @@ class SyncRequest(BaseModel):
     detail_limit: int = 200
 
 
+class RescreenRequest(BaseModel):
+    max_rows: int = Field(0, ge=0, le=200000)
+    detail: bool = False
+    detail_limit: int = Field(200, ge=0, le=500)
+
+
 class SyncResult(BaseModel):
     mode: str
     columns: List[str]

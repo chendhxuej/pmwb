@@ -40,7 +40,7 @@ def create(db: Session, data: dict) -> PmwbMarketIntel:
         category=data.get("category") or "promo",
         org_level=data.get("org_level") or "other",
         biz_line=data.get("biz_line") or "general",
-        origin=ORIGINS["manual"],
+        origin="manual",
         source_url=data.get("source_url") or None,
         source_name=data.get("source_name") or None,
         publish_date=data.get("publish_date"),
@@ -55,7 +55,7 @@ def create(db: Session, data: dict) -> PmwbMarketIntel:
         domain_code=data.get("domain_code") or None,
         tags=data.get("tags") or None,
         note=data.get("note") or None,
-        process_status=PROCESS_STATUS["enriched"] if data.get("raw_text") else PROCESS_STATUS["relevant"],
+        process_status="enriched" if data.get("raw_text") else "relevant",
         dedup_key=key,
     )
     db.add(obj)
@@ -101,34 +101,42 @@ def list_items(
     page: int = 1,
     page_size: int = 20,
 ) -> dict:
-    q = db.query(PmwbMarketIntel)
-    if category and category != "all":
-        q = q.filter(PmwbMarketIntel.category == category)
-    if org_level and org_level != "all":
-        q = q.filter(PmwbMarketIntel.org_level == org_level)
-    if biz_line and biz_line != "all":
-        q = q.filter(PmwbMarketIntel.biz_line == biz_line)
-    if origin and origin != "all":
-        q = q.filter(PmwbMarketIntel.origin == origin)
-    if status and status != "all":
-        q = q.filter(PmwbMarketIntel.process_status == status)
-    if starred:
-        q = q.filter(PmwbMarketIntel.is_starred.is_(True))
-    if keyword:
-        kw = f"%{keyword}%"
-        q = q.filter(
-            or_(
-                PmwbMarketIntel.title.like(kw),
-                PmwbMarketIntel.summary.like(kw),
-                PmwbMarketIntel.source_name.like(kw),
-                PmwbMarketIntel.tags.like(kw),
-                PmwbMarketIntel.raw_text.like(kw),
+    def apply(query, *, with_category: bool):
+        if with_category and category and category != "all":
+            query = query.filter(PmwbMarketIntel.category == category)
+        if org_level and org_level != "all":
+            query = query.filter(PmwbMarketIntel.org_level == org_level)
+        if biz_line and biz_line != "all":
+            query = query.filter(PmwbMarketIntel.biz_line == biz_line)
+        if origin and origin != "all":
+            query = query.filter(PmwbMarketIntel.origin == origin)
+        if status == "active":
+            # 默认视图：排除已排除的噪音，保留 relevant/enriched/raw
+            query = query.filter(PmwbMarketIntel.process_status != "irrelevant")
+        elif status and status != "all":
+            query = query.filter(PmwbMarketIntel.process_status == status)
+        if starred:
+            query = query.filter(PmwbMarketIntel.is_starred.is_(True))
+        if keyword:
+            kw = f"%{keyword}%"
+            query = query.filter(
+                or_(
+                    PmwbMarketIntel.title.like(kw),
+                    PmwbMarketIntel.summary.like(kw),
+                    PmwbMarketIntel.source_name.like(kw),
+                    PmwbMarketIntel.tags.like(kw),
+                    PmwbMarketIntel.raw_text.like(kw),
+                )
             )
-        )
-    if date_from:
-        q = q.filter(PmwbMarketIntel.publish_date >= date_from)
-    if date_to:
-        q = q.filter(PmwbMarketIntel.publish_date <= date_to)
+        if date_from:
+            query = query.filter(PmwbMarketIntel.publish_date >= date_from)
+        if date_to:
+            query = query.filter(PmwbMarketIntel.publish_date <= date_to)
+        return query
+
+    q = apply(db.query(PmwbMarketIntel), with_category=True)
+    # stats 基查询不含 category 自身条件：点某分类后其余分类卡片仍显示真实数量
+    stats_base = apply(db.query(PmwbMarketIntel), with_category=False)
 
     total = q.count()
     rows = q.order_by(
@@ -139,14 +147,13 @@ def list_items(
         PmwbMarketIntel.id.desc(),
     ).offset((page - 1) * page_size).limit(page_size).all()
 
-    stats_rows = db.query(PmwbMarketIntel.category, func.count(PmwbMarketIntel.id)).group_by(
-        PmwbMarketIntel.category
-    ).all()
+    # 统计卡：除 category 自身外与列表同源（status/keyword/日期等一致）
+    stats_rows = stats_base.with_entities(
+        PmwbMarketIntel.category, func.count(PmwbMarketIntel.id)
+    ).group_by(PmwbMarketIntel.category).all()
     stats = {c: n for c, n in stats_rows}
     stats["total"] = total
-    stats["starred"] = db.query(func.count(PmwbMarketIntel.id)).filter(
-        PmwbMarketIntel.is_starred.is_(True)
-    ).scalar() or 0
+    stats["starred"] = stats_base.filter(PmwbMarketIntel.is_starred.is_(True)).count()
 
     return {
         "items": rows,

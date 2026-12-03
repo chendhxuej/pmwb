@@ -14,6 +14,10 @@ export function runSync(payload) {
   return request.post('/market-intel/sync', payload || { mode: 'incremental' })
 }
 
+export function runRescreen(payload) {
+  return request.post('/market-intel/sync/rescreen', payload || {})
+}
+
 export function listMarketIntel(params) {
   return request.get('/market-intel/items', { params })
 }

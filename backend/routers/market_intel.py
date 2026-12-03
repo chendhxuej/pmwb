@@ -14,10 +14,11 @@ from db.base import get_db
 from schemas.market_intel import (
     MarketIntelCreate,
     MarketIntelUpdate,
+    RescreenRequest,
     SyncRequest,
 )
 from services import market_intel as svc
-from services.market_intel_collector import fetch_and_store, sync_status
+from services.market_intel_collector import fetch_and_store, rescreen_stock, sync_status
 
 router = APIRouter(prefix="/market-intel", tags=["市场资讯"])
 
@@ -45,13 +46,23 @@ def run_sync(payload: SyncRequest, db: Session = Depends(get_db)):
     return success(data=result)
 
 
+@router.post("/sync/rescreen")
+def run_rescreen(payload: RescreenRequest = RescreenRequest(), db: Session = Depends(get_db)):
+    """存量原地重筛：按新三层漏斗重新打标，保留行与原文。"""
+    result = rescreen_stock(
+        db, max_rows=payload.max_rows,
+        detail=payload.detail, detail_limit=payload.detail_limit,
+    )
+    return success(data=result)
+
+
 @router.get("/items")
 def list_items(
     category: Optional[str] = None,
     org_level: Optional[str] = None,
     biz_line: Optional[str] = None,
     origin: Optional[str] = None,
-    status: Optional[str] = None,
+    status: Optional[str] = "active",
     keyword: Optional[str] = None,
     date_from: Optional[date] = None,
     date_to: Optional[date] = None,

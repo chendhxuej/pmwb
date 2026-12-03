@@ -23,13 +23,16 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from constants.market_intel import (
+    BENCHMARK_SIGNAL_WORDS,
     DETAIL_BATCH_LIMIT,
     LIST_PAGE_SIZE,
+    MARKET_TOPIC_KEYWORDS,
     OA_COLUMNS,
     OA_FIRST_MENU_ID,
+    OA_NEWS_TYPE_WHITELIST,
     ORIGINS,
+    OTHER_PROVINCES,
     PROCESS_STATUS,
-    RELEVANT_KEYWORDS,
 )
 from core.config import settings
 from db.models import PmwbMarketIntel, now_cn
@@ -62,7 +65,9 @@ def _parse_date(v) -> Optional[date]:
 
 
 def _hit_keywords(text: str) -> List[str]:
-    return [kw for kw in RELEVANT_KEYWORDS if kw and kw in (text or "")]
+    """主题词命中。只传标题+摘要，严禁拼 source_name（部门名会污染）。"""
+    low = (text or "").lower()
+    return [kw for kw in MARKET_TOPIC_KEYWORDS if kw and kw.lower() in low]
 
 
 def _infer_category(title: str, source: str = "") -> str:
@@ -77,25 +82,73 @@ def _infer_category(title: str, source: str = "") -> str:
     return "promo"
 
 
-def _infer_org(col: dict, source: str = "") -> str:
-    default = col.get("default_org_level", "other")
-    s = source or ""
-    if "集团" in s and col.get("code") == "province_news":
-        return "group"
-    if default == "group":
-        return "group"
-    if any(x in s for x in ("南京", "苏州", "无锡", "常州", "南通", "徐州", "盐城", "宿迁", "泰州", "扬州", "连云港", "淮安", "镇江")):
+def _infer_subject(title: str, col: dict, source: str = "") -> str:
+    """L2 主体判定：标题里的"XX公司/XX分公司"决定发文主体层级。
+
+    铁律：只做确定性字符串判定，不生成事实；判不出的回落到栏目默认层级。
+    - 标题含外省名（非江苏）→ other_province（外省对标）
+    - 标题含"集团/咪咕/云公司/国际公司/集成公司/金科/杭州研发中心"等 → group
+    - 江苏本省分公司城市 → branch；否则栏目默认（省公司/集团）
+    """
+    t = (title or "")[:300]
+    # 江苏本省 13 市（含"南京/苏州/…"）优先识别为 branch，避免被误判外省
+    jiangsu_cities = ("南京", "苏州", "无锡", "常州", "南通", "徐州", "盐城", "宿迁", "泰州", "扬州", "连云港", "淮安", "镇江")
+    # 注意：裸"集团"是部门名/泛称（如"集团客户部""深化集团客户拓展"），不能据此判集团主体，
+    # 否则"江苏公司深化集团客户拓展"会被误判为 group。用精确实体名。
+    group_entities = ("集团公司", "中国移动集团", "咪咕公司", "云公司", "国际公司", "集成公司", "金科公司", "杭州研发中心", "中移", "设计院")
+    # 判定顺序：外省 > 江苏本省 > 集团实体 > 栏目默认
+    for prov in OTHER_PROVINCES:
+        if prov in t:
+            return "other_province"
+    if "江苏公司" in t or "省公司" in t:
+        return "province"
+    if any(city in t for city in jiangsu_cities):
         return "branch"
-    return default
+    if any(e in t for e in group_entities):
+        return "group"
+    return col.get("default_org_level", "other")
 
 
 def _infer_biz(text: str) -> str:
     t = text or ""
-    if any(k in t for k in ("网络", "网维", "技术", "平台", "系统", "建设", "割接")):
+    if any(k in t for k in ("网络", "网维", "技术", "平台", "割接")):
         return "tech"
-    if any(k in t for k in ("市场", "营销", "销售", "政企", "商客", "客户", "运营")):
+    if any(k in t for k in ("市场", "营销", "销售", "政企", "商客", "客户", "运营", "拓展", "经营")):
         return "market"
     return "general"
+
+
+def _classify(row: dict, col: dict) -> dict:
+    """三层漏斗，返回判定结果（不写库、不生成事实）。
+
+    L1 三级栏目白名单 → 不在白名单直接排除；
+    L2 主体判定 → 外省/集团/本省；
+    L3 主题词命中 → 外省：白名单栏目+主题词即收（市场经营类全收）；
+                    本省/集团：必须命中商客/政企主题词才收。
+    """
+    title = (row.get("newsMainTitle") or "").strip()
+    summary = (row.get("readingNewsContentsBackup") or "").strip()
+    news_type = (row.get("newsTypeName") or "").strip()
+    source = (row.get("newsSourceName") or "").strip()
+
+    allowed = news_type in OA_NEWS_TYPE_WHITELIST
+    text = title + " " + summary[:300]  # 不拼 source
+    hits = _hit_keywords(text)
+    signals = [w for w in BENCHMARK_SIGNAL_WORDS if w in title]
+    org = _infer_subject(title, col, source)
+
+    if not allowed:
+        return {"accepted": False, "reason": "news_type_excluded", "org": org,
+                "category": "", "biz": "", "hits": [], "signals": []}
+    if not hits:
+        return {"accepted": False, "reason": "no_topic_keyword", "org": org,
+                "category": "", "biz": "", "hits": [], "signals": signals}
+    return {
+        "accepted": True, "reason": "", "org": org,
+        "category": _infer_category(title, ""),
+        "biz": _infer_biz(text),
+        "hits": hits, "signals": signals,
+    }
 
 
 def _oa_get_json(client: httpx.Client, path: str, params: dict) -> dict:
@@ -180,7 +233,7 @@ def fetch_and_store(
     return result
 
 
-def _upsert_row(db: Session, row: dict, col: dict, result: dict) -> Optional[int]:
+def _upsert_row(db: Session, row: dict, col: dict, result: dict, *, insert: bool = True) -> Optional[int]:
     source_id = str(row.get("id") or "").strip()
     if not source_id:
         return None
@@ -188,15 +241,21 @@ def _upsert_row(db: Session, row: dict, col: dict, result: dict) -> Optional[int
     title = (row.get("newsMainTitle") or "").strip()
     summary = (row.get("readingNewsContentsBackup") or "").strip()
     source_name = (row.get("newsSourceName") or "").strip()
-    hits = _hit_keywords(title + " " + summary + " " + source_name)
-    category = _infer_category(title, source_name)
-    org = _infer_org(col, source_name)
-    biz = _infer_biz(title + " " + summary)
+    news_type = (row.get("newsTypeName") or "").strip()
+    verdict = _classify(row, col)
 
     obj = db.query(PmwbMarketIntel).filter(PmwbMarketIntel.dedup_key == key).first()
     if obj:
         # 事实字段不覆盖（原文不变），只补非空元信息
         changed = False
+        # 兼容早期把中文展示名写进库的行，归一为代码值（单一真相源）
+        origin_map = {v: k for k, v in ORIGINS.items()}
+        status_map = {v: k for k, v in PROCESS_STATUS.items()}
+        if obj.origin in origin_map:
+            obj.origin = origin_map[obj.origin]
+            changed = True
+        if obj.process_status in status_map:
+            obj.process_status = status_map[obj.process_status]
         for field, value in (
             ("source_name", source_name),
             ("summary", summary),
@@ -205,39 +264,66 @@ def _upsert_row(db: Session, row: dict, col: dict, result: dict) -> Optional[int
             if value and not getattr(obj, field):
                 setattr(obj, field, value)
                 changed = True
+        # 采集口径修正：已存在行按新漏斗原地归一（不删行、不覆盖原文/人工加工）。
+        # enriched=人工已加工，保活不重判；其余行即使状态未变也要刷新判定字段，
+        # 否则旧规则下错误的 org_level / 缺失的外省标会永远得不到纠正。
+        target = "relevant" if verdict["accepted"] else "irrelevant"
+        if obj.process_status != "enriched":
+            new_hit = ",".join(verdict["hits"]) or (",".join(verdict["signals"]) or None)
+            if (
+                obj.process_status != target
+                or obj.org_level != verdict["org"]
+                or (obj.relevance_hit or None) != new_hit
+            ):
+                old_status = obj.process_status
+                obj.process_status = target
+                obj.org_level = verdict["org"]
+                obj.relevance_hit = new_hit
+                if "三级栏目=" not in (obj.note or ""):
+                    obj.note = f"三级栏目={news_type or '未知'}；{verdict['reason'] or '入选'}；" + (obj.note or "")
+                changed = True
+                if old_status != target:
+                    result["reclassified"] = result.get("reclassified", 0) + 1
+                    if target == "irrelevant":
+                        result["to_irrelevant"] = result.get("to_irrelevant", 0) + 1
+                    else:
+                        result["to_relevant"] = result.get("to_relevant", 0) + 1
         if changed:
             obj.updated_at = now_cn()
             result["updated"] += 1
-        return obj.id if hits and not obj.raw_text else None
+        return obj.id if verdict["accepted"] and not obj.raw_text else None
+
+    if not insert:
+        return None  # 重筛模式：只打标已存在行，不新增（承诺"不新增行"）
 
     obj = PmwbMarketIntel(
         title=title[:500] or "(无标题)",
-        category=category,
-        org_level=org,
-        biz_line=biz,
-        origin=ORIGINS["oa"],
+        category=verdict["category"] or "promo",
+        org_level=verdict["org"],
+        biz_line=verdict["biz"] or "general",
+        origin="oa",
         source_id=source_id,
         source_url=f"{settings.OA_NEWS_BASE_URL}{settings.OA_NEWS_DETAIL_PATH}?newsId={quote(source_id, safe='')}",
         source_name=source_name[:512] or None,
         publish_date=_parse_date(row.get("newsCreateDate")),
         captured_at=now_cn(),
         summary=summary or None,
-        process_status=PROCESS_STATUS["relevant"] if hits else PROCESS_STATUS["raw"],
-        relevance_hit=",".join(hits) or None,
-        tags="OA采集,规则推断待核实",
-        note="分类/层级由标题规则推断，请以原文为准人工核实",
+        process_status="relevant" if verdict["accepted"] else "irrelevant",
+        relevance_hit=",".join(verdict["hits"]) or (",".join(verdict["signals"]) if verdict["signals"] else None),
+        tags="OA采集,三层漏斗筛选",
+        note=f"三级栏目={news_type or '未知'}；{verdict['reason'] or '入选'}；分类/层级由标题规则推断，以原文为准",
         dedup_key=key,
     )
     db.add(obj)
     db.flush()
     result["created"] += 1
-    if hits:
+    if verdict["accepted"]:
         result["hit"] += 1
         return obj.id
     return None
 
 
-def _full_column(db: Session, client: httpx.Client, col: dict, max_rows: int, result: dict) -> Tuple[dict, List[int]]:
+def _full_column(db: Session, client: httpx.Client, col: dict, max_rows: int, result: dict, *, insert: bool = True) -> Tuple[dict, List[int]]:
     first = _fetch_list_page(client, col["second_menu_id"], 0, 1)
     total = int(first.get("recordsFiltered") or 0)
     scanned = 0
@@ -252,7 +338,7 @@ def _full_column(db: Session, client: httpx.Client, col: dict, max_rows: int, re
         if not rows:
             break
         for r in rows:
-            pk = _upsert_row(db, r, col, result)
+            pk = _upsert_row(db, r, col, result, insert=insert)
             if pk:
                 queue.append(pk)
         scanned += len(rows)
@@ -327,7 +413,7 @@ def _fetch_detail(db: Session, client: httpx.Client, pk: int) -> bool:
         raise ValueError("快照路径越界，拒绝写盘")
     # 先让 DB 写入成功再落盘，避免孤儿快照
     obj.snapshot_path = str(fp.relative_to(root))
-    obj.process_status = PROCESS_STATUS["relevant"]
+    obj.process_status = "relevant"
     obj.updated_at = now_cn()
     db.flush()
     fp.parent.mkdir(parents=True, exist_ok=True)
@@ -336,6 +422,67 @@ def _fetch_detail(db: Session, client: httpx.Client, pk: int) -> bool:
         encoding="utf-8",
     )
     return True
+
+
+def rescreen_stock(
+    db: Session,
+    *,
+    max_rows: int = 0,
+    detail: bool = False,
+    detail_limit: int = DETAIL_BATCH_LIMIT,
+) -> dict:
+    """存量原地重筛：重新拉取 OA 列表，按新三层漏斗对已入库行重新打标。
+
+    不新增行（full 模式已存在的行只会改标）、不物理删除、不覆盖原文。
+    只处理 origin='oa' 的行；手工录入/上传的行不受影响。
+    """
+    result = {
+        "mode": "rescreen", "scanned": 0, "reclassified": 0,
+        "to_irrelevant": 0, "to_relevant": 0, "detail_fetched": 0,
+        # _upsert_row 会累加这些 key，需预置
+        "created": 0, "updated": 0, "hit": 0,
+        "errors": [],
+    }
+    before = dict(
+        db.query(PmwbMarketIntel.process_status, func.count(PmwbMarketIntel.id))
+        .filter(PmwbMarketIntel.origin == "oa")
+        .group_by(PmwbMarketIntel.process_status).all()
+    )
+    detail_queue: List[int] = []
+    with httpx.Client(follow_redirects=True) as client:
+        for col in OA_COLUMNS:
+            try:
+                # 重筛只打标已存在行，不新增（insert=False）
+                stats, queue = _full_column(db, client, col, max_rows, result, insert=False)
+                result["scanned"] += stats.get("scanned", 0)
+                detail_queue.extend(queue)
+            except Exception as e:
+                db.rollback()
+                result["errors"].append(f"{col['name']}: {type(e).__name__}: {e}")
+    if detail and detail_queue:
+        with httpx.Client(follow_redirects=True) as client:
+            for pk in detail_queue[:detail_limit]:
+                try:
+                    if _fetch_detail(db, client, pk):
+                        result["detail_fetched"] += 1
+                except Exception as e:
+                    db.rollback()
+                    if len(result["errors"]) < 10:
+                        result["errors"].append(f"detail#{pk}: {type(e).__name__}: {e}")
+    try:
+        db.commit()
+    except Exception as e:
+        db.rollback()
+        result["errors"].append(f"commit: {type(e).__name__}: {e}")
+    after = dict(
+        db.query(PmwbMarketIntel.process_status, func.count(PmwbMarketIntel.id))
+        .filter(PmwbMarketIntel.origin == "oa")
+        .group_by(PmwbMarketIntel.process_status).all()
+    )
+    result["before"] = before
+    result["after"] = after
+    # to_* 由 _upsert_row 按实际状态迁移精确累加，不用净差（净差会把新增行计入）
+    return result
 
 
 def sync_status(db: Session) -> dict:

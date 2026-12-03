@@ -1,9 +1,10 @@
 <template>
   <div class="mi-page">
-    <PageHeader title="市场资讯" subtitle="政策 · 规划 · 指标 · 宣传｜原文可溯源，AI 只整理不生成事实">
+    <PageHeader title="市场资讯" subtitle="政策 · 规划 · 指标 · 宣传｜只收商客/政企市场，外省经验供对标｜原文可溯源，AI 不生成事实">
       <template #actions>
         <el-button :loading="syncing" @click="doSync('incremental')">增量采集</el-button>
         <el-button :loading="syncing" @click="doFullSync">首次/全量采集</el-button>
+        <el-button :loading="rescreening" @click="doRescreen">按新口径重筛存量</el-button>
         <el-button type="primary" @click="openCreate">手工录入</el-button>
       </template>
     </PageHeader>
@@ -43,7 +44,8 @@
           </el-select>
         </el-form-item>
         <el-form-item label="状态">
-          <el-select v-model="filter.status" style="width: 120px">
+          <el-select v-model="filter.status" style="width: 130px">
+            <el-option label="在用（默认）" value="active" />
             <el-option label="全部" value="all" />
             <el-option v-for="s in meta.process_status" :key="s.code" :label="s.name" :value="s.code" />
           </el-select>
@@ -77,7 +79,10 @@
           <template #default="{ row }"><el-tag size="small" :type="tagType(row.category)">{{ catName(row.category) }}</el-tag></template>
         </el-table-column>
         <el-table-column label="层级" width="100">
-          <template #default="{ row }">{{ orgName(row.org_level) }}</template>
+          <template #default="{ row }">
+            <el-tag v-if="row.org_level === 'other_province'" size="small" type="warning">{{ orgName(row.org_level) }}</el-tag>
+            <span v-else>{{ orgName(row.org_level) }}</span>
+          </template>
         </el-table-column>
         <el-table-column label="条线" width="90">
           <template #default="{ row }">{{ bizName(row.biz_line) }}</template>
@@ -178,7 +183,7 @@ import { ref, reactive, computed, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import PageHeader from '@/components/Common/PageHeader.vue'
 import {
-  getMarketIntelMeta, getSyncStatus, runSync, listMarketIntel,
+  getMarketIntelMeta, getSyncStatus, runSync, runRescreen, listMarketIntel,
   getMarketIntel, createMarketIntel, updateMarketIntel, deleteMarketIntel,
 } from '@/api/marketIntel.js'
 
@@ -189,6 +194,7 @@ const stats = ref({})
 const syncStatus = ref(null)
 const loading = ref(false)
 const syncing = ref(false)
+const rescreening = ref(false)
 const saving = ref(false)
 const detailVisible = ref(false)
 const detail = ref(null)
@@ -196,7 +202,7 @@ const formVisible = ref(false)
 const editing = ref(false)
 const editingId = ref(null)
 
-const filter = reactive({ category: 'all', org_level: 'all', biz_line: 'all', status: 'all', keyword: '', starred: false, page: 1, page_size: 20 })
+const filter = reactive({ category: 'all', org_level: 'all', biz_line: 'all', status: 'active', keyword: '', starred: false, page: 1, page_size: 20 })
 const form = reactive({ title: '', category: 'promo', org_level: 'province', biz_line: 'market', source_name: '', source_url: '', publish_date: '', quote: '', raw_text: '', metric_name: '', baseline_value: '', target_value: '', target_period: '', tags: '', note: '' })
 
 const emptyForm = () => Object.assign(form, { title: '', category: 'promo', org_level: 'province', biz_line: 'market', source_name: '', source_url: '', publish_date: '', quote: '', raw_text: '', metric_name: '', baseline_value: '', target_value: '', target_period: '', tags: '', note: '' })
@@ -226,7 +232,7 @@ async function load() {
   }
 }
 function reload() { filter.page = 1; load() }
-function resetFilter() { Object.assign(filter, { category: 'all', org_level: 'all', biz_line: 'all', status: 'all', keyword: '', starred: false, page: 1 }); load() }
+function resetFilter() { Object.assign(filter, { category: 'all', org_level: 'all', biz_line: 'all', status: 'active', keyword: '', starred: false, page: 1 }); load() }
 function pickCategory(code) { filter.category = code; reload() }
 
 async function doSync(mode) {
@@ -244,6 +250,22 @@ async function doSync(mode) {
 function doFullSync() {
   ElMessageBox.confirm('首次/全量采集会分页扫描 OA 新闻列表（约 5.7 万条元数据），可能耗时数分钟。是否继续？', '确认全量采集', { type: 'warning' })
     .then(() => doSync('full')).catch(() => {})
+}
+async function doRescreen() {
+  try {
+    await ElMessageBox.confirm('按新口径（三级栏目白名单 + 商客/政企主题词 + 外省对标）重筛全部存量。保留所有行与原文，只重新打标；预计数分钟。是否继续？', '确认重筛存量', { type: 'warning' })
+  } catch { return }
+  rescreening.value = true
+  try {
+    const r = await runRescreen({})
+    ElMessage.success(`重筛完成：扫描 ${r.scanned} 条 · 新排除 ${r.to_irrelevant} 条 · 新入选 ${r.to_relevant} 条`)
+    if (r.errors?.length) { ElMessage.warning(`部分失败 ${r.errors.length} 项`); console.warn('[market-intel rescreen]', r.errors) }
+    await Promise.all([load(), loadStatus()])
+  } catch (e) {
+    ElMessage.error(e?.response?.data?.message || e?.message || '重筛失败')
+  } finally {
+    rescreening.value = false
+  }
 }
 
 async function openDetail(row) {
