@@ -40,6 +40,15 @@ class Settings(BaseSettings):
     MASTER_SERVICE_URL: str = "http://localhost:8001"
     OBSIDIAN_VAULT_PATH: str = "D:\\项目\\知识图谱"
 
+    # ===== 市场资讯：内网 OA 新闻采集 =====
+    # 只访问公司内网只读接口，凭据不落盘；地址集中此处，换环境只改一处。
+    OA_NEWS_BASE_URL: str = "http://oaenter.js.cmcc"
+    OA_NEWS_LIST_PATH: str = "/news-view/news/pageList"
+    OA_NEWS_DETAIL_PATH: str = "/news-view/news/opennews"
+    OA_NEWS_TIMEOUT: int = 20
+    # 原文快照落盘目录（D:\项目\ 下，禁写 C 盘）
+    MARKET_INTEL_SNAPSHOT_DIR: str = ""
+
     # 需求交付：附件 / 分析说明书 归档目录（基于 Obsidian vault 派生）
     REQUIREMENT_ATTACHMENT_DIR: str = "业务建设\\需求附件"
     REQUIREMENT_DOC_DIR: str = "业务建设\\需求分析说明书"

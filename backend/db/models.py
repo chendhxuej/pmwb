@@ -16,6 +16,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
 )
+from sqlalchemy.dialects.mysql import LONGTEXT
 from sqlalchemy.orm import relationship
 
 from db.base import Base
@@ -2830,5 +2831,57 @@ class PmwbPrdConflict(Base):
     __table_args__ = (
         Index("idx_prd_conflict_trace", "trace_id"),
         {"comment": "PRD冲突清单表"},
+    )
+
+
+class PmwbMarketIntel(Base):
+    """市场资讯：政策/规划/指标/宣传，原文快照 + 溯源，AI 只整理不生成事实。"""
+
+    __tablename__ = "pmwb_market_intel"
+
+    id = Column(Integer, primary_key=True, autoincrement=True, comment="自增ID")
+    title = Column(String(500), nullable=False, comment="资讯标题")
+    category = Column(String(32), nullable=False, default="promo", comment="market_intel.CATEGORIES")
+    org_level = Column(String(32), default="other", comment="group/province/branch/other")
+    biz_line = Column(String(32), default="general", comment="market/tech/general")
+
+    origin = Column(String(16), nullable=False, default="oa", comment="oa/manual/upload")
+    source_id = Column(String(128), comment="OA新闻ID（溯源锚点）")
+    source_url = Column(String(1024), comment="原文链接")
+    source_name = Column(String(512), comment="来源部门/媒体")
+    publish_date = Column(Date, comment="发布日期")
+    captured_at = Column(DateTime, comment="采集时间")
+
+    summary = Column(Text, comment="原文摘要（列表页自带，可溯源）")
+    raw_text = Column(Text().with_variant(LONGTEXT, "mysql"), comment="原文全文（详情抓取/手工录入）")
+    quote = Column(Text, comment="关键原文片段，AI 加工必须锚定此片段")
+    ai_summary = Column(Text, comment="AI 整理摘要（仅整理，不生成事实）")
+
+    metric_name = Column(String(255), comment="指标名称（category=metric 时结构化）")
+    baseline_value = Column(String(128), comment="指标基线值")
+    target_value = Column(String(128), comment="指标目标值")
+    target_period = Column(String(128), comment="目标期限")
+
+    # 文件/快照指针：正文与附件落 D:\项目\ 下，DB 只存路径
+    snapshot_path = Column(String(1024), comment="原文快照相对路径")
+    attachments = Column(Text, default="[]", comment="附件元数据 JSON 数组")
+
+    domain_code = Column(String(64), comment="关联业务领域编码")
+    tags = Column(String(512), comment="标签，逗号分隔")
+    process_status = Column(String(16), default="raw", comment="raw/relevant/irrelevant/enriched")
+    relevance_hit = Column(String(512), comment="命中的关键词，逗号分隔")
+    is_starred = Column(Boolean, default=False, comment="是否标记为重要")
+    note = Column(Text, comment="个人备注")
+    dedup_key = Column(String(64), nullable=False, comment="sha256(来源+ID/标题)，唯一去重")
+    created_at = Column(DateTime, default=now_cn, comment="创建时间")
+    updated_at = Column(DateTime, default=now_cn, onupdate=now_cn, comment="更新时间")
+
+    __table_args__ = (
+        Index("idx_mi_cat_date", "category", "publish_date"),
+        Index("idx_mi_org", "org_level", "biz_line"),
+        Index("idx_mi_status", "process_status"),
+        Index("idx_mi_source", "source_id"),
+        UniqueConstraint("dedup_key", name="uk_mi_dedup"),
+        {"comment": "市场资讯收集表（政策/规划/指标/宣传）"},
     )
 

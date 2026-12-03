@@ -30,6 +30,7 @@ from routers import (
     mail_center,
     mail_dispatch,
     material,
+    market_intel,
     meeting,
     meeting_action,
     obsidian,
@@ -197,7 +198,7 @@ app.include_router(high_level.router, prefix="/api/v1", tags=["高级别工单"]
 app.include_router(sensitive_req.router, prefix="/api/v1", tags=["敏感需求跟踪"])
 app.include_router(workload_analysis.router, prefix="/api/v1", tags=["工作量分析"])
 app.include_router(paiban.router, prefix="/api/v1", tags=["排版管理"])
-
+app.include_router(market_intel.router, prefix="/api/v1", tags=["市场资讯"])
 
 # ── 前端 SPA 托管（mb-4）：dist 存在时挂在根路径，穿透只映射 8000 即可访问页面 ──
 class SPAStaticFiles(StaticFiles):

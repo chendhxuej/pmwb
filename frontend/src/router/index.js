@@ -233,6 +233,12 @@ const routes = [
           },
         ],
       },
+      {
+        path: 'market-intel',
+        name: 'MarketIntel',
+        component: () => import('@/views/marketIntel/MarketIntelView.vue'),
+        meta: { title: '市场资讯', icon: 'TrendCharts' },
+      },
       // ── 一线调研：原「运营监控」子模块，2026-09-10 升级为独立一级模块 ──
       // 数据层（pmwb_research_issue）与接口层（/api/v1/research）本就独立，
       // 本次仅调整导航层级；旧路径 /operation/research 由上方 redirect 兼容。
