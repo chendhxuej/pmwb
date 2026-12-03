@@ -12,7 +12,10 @@ from __future__ import annotations
 
 import hashlib
 import html as html_mod
+import json
+import random
 import re
+import time
 from datetime import date, datetime
 from pathlib import Path
 from typing import List, Optional, Tuple
@@ -36,6 +39,65 @@ from constants.market_intel import (
 )
 from core.config import settings
 from db.models import PmwbMarketIntel, now_cn
+
+
+def _new_client() -> httpx.Client:
+    """统一 HTTP 客户端：带可溯源真实 UA（不伪装浏览器），便于网关日志审计说明用途。"""
+    return httpx.Client(follow_redirects=True, headers={"User-Agent": settings.MARKET_INTEL_UA})
+
+
+def _polite_delay() -> None:
+    """页间随机抖动：降低服务端瞬时负载，弱化固定频率的脚本特征。"""
+    lo, hi = settings.MARKET_INTEL_DELAY_MIN, settings.MARKET_INTEL_DELAY_MAX
+    if hi > 0:
+        time.sleep(random.uniform(max(0.0, lo), max(lo, hi)))
+
+
+def _is_offpeak(now: Optional[datetime] = None) -> bool:
+    """当前是否处于配置的低峰时段窗口（24h，跨午夜按 OR 处理）。"""
+    cur = (now or now_cn()).strftime("%H:%M")
+    for seg in (settings.MARKET_INTEL_OFFPEAK_WINDOWS or "").split(","):
+        seg = seg.strip()
+        if "-" not in seg:
+            continue
+        start, end = (s.strip() for s in seg.split("-", 1))
+        try:
+            if start <= end:
+                if start <= cur <= end:
+                    return True
+            elif cur >= start or cur <= end:  # 跨午夜，如 22:00-08:00
+                return True
+        except ValueError:
+            continue
+    return False
+
+
+def _audit_log(mode: str, result: dict, cols: List[dict]) -> None:
+    """采集留痕：时间/模式/栏目/请求数/结果，写 D:\\项目\\ 下 JSONL，便于审计追溯。
+
+    留痕失败不得阻断采集，异常静默吞掉（仅日志审计用途，不影响事实层）。
+    """
+    try:
+        root = _snapshot_root().resolve().parent
+        fp = root / "collect_audit.jsonl"
+        fp.parent.mkdir(parents=True, exist_ok=True)
+        entry = {
+            "at": now_cn().isoformat(timespec="seconds"),
+            "mode": mode,
+            "columns": [c["name"] for c in cols],
+            "list_scanned": result.get("list_scanned", result.get("scanned", 0)),
+            "created": result.get("created", 0),
+            "updated": result.get("updated", 0),
+            "reclassified": result.get("reclassified", 0),
+            "detail_fetched": result.get("detail_fetched", 0),
+            "errors": len(result.get("errors") or []),
+            "offpeak": _is_offpeak(),
+            "ua": settings.MARKET_INTEL_UA,
+        }
+        with fp.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
 
 
 def _snapshot_root() -> Path:
@@ -186,8 +248,19 @@ def fetch_and_store(
     返回统计字典；不抛异常给路由层，错误写入 result['errors']。
     """
     cols = [c for c in OA_COLUMNS if not column_codes or c["code"] in column_codes]
+    # 错峰门禁：仅对 full 大批量生效；incremental 是小流量日常采集，随时可跑。
+    # ENFORCE=false 仅提示不阻断（老大手动触发优先）；true 则拒绝并返回提示。
+    offpeak_notice = None
+    if mode == "full" and not _is_offpeak():
+        offpeak_notice = f"当前非低峰时段（建议 {settings.MARKET_INTEL_OFFPEAK_WINDOWS}），大批量全量采集建议错峰"
+        if settings.MARKET_INTEL_OFFPEAK_ENFORCE:
+            return {
+                "mode": mode, "columns": [c["name"] for c in cols],
+                "blocked": True, "errors": [offpeak_notice + "；已按配置强制拒绝"],
+            }
     result = {
         "mode": mode,
+        "offpeak_notice": offpeak_notice,
         "columns": [c["name"] for c in cols],
         "list_scanned": 0,
         "created": 0,
@@ -199,7 +272,7 @@ def fetch_and_store(
     }
     detail_queue: List[int] = []
 
-    with httpx.Client(follow_redirects=True) as client:
+    with _new_client() as client:
         for col in cols:
             try:
                 if mode == "full":
@@ -214,8 +287,10 @@ def fetch_and_store(
 
     if with_detail and detail_queue:
         # 复用同一个 client，避免每条详情新建连接
-        with httpx.Client(follow_redirects=True) as client:
-            for pk in detail_queue[:detail_limit]:
+        with _new_client() as client:
+            for idx, pk in enumerate(detail_queue[:detail_limit]):
+                if idx:
+                    _polite_delay()  # 详情逐条间隔抖动
                 try:
                     if _fetch_detail(db, client, pk):
                         result["detail_fetched"] += 1
@@ -230,6 +305,7 @@ def fetch_and_store(
     except Exception as e:
         db.rollback()
         result["errors"].append(f"commit: {type(e).__name__}: {e}")
+    _audit_log(mode, result, cols)
     return result
 
 
@@ -344,6 +420,8 @@ def _full_column(db: Session, client: httpx.Client, col: dict, max_rows: int, re
         scanned += len(rows)
         start += len(rows)
         db.flush()
+        if start < total and not (max_rows and scanned >= max_rows):
+            _polite_delay()  # 页间抖动：还有下一页时才等待
     return {"scanned": scanned}, queue
 
 
@@ -436,8 +514,18 @@ def rescreen_stock(
     不新增行（full 模式已存在的行只会改标）、不物理删除、不覆盖原文。
     只处理 origin='oa' 的行；手工录入/上传的行不受影响。
     """
+    # 错峰门禁：rescreen 会重扫全量列表，与 full 同等待遇
+    offpeak_notice = None
+    if not _is_offpeak():
+        offpeak_notice = f"当前非低峰时段（建议 {settings.MARKET_INTEL_OFFPEAK_WINDOWS}），存量重筛建议错峰"
+        if settings.MARKET_INTEL_OFFPEAK_ENFORCE:
+            return {
+                "mode": "rescreen", "blocked": True,
+                "errors": [offpeak_notice + "；已按配置强制拒绝"],
+            }
     result = {
-        "mode": "rescreen", "scanned": 0, "reclassified": 0,
+        "mode": "rescreen", "offpeak_notice": offpeak_notice,
+        "scanned": 0, "reclassified": 0,
         "to_irrelevant": 0, "to_relevant": 0, "detail_fetched": 0,
         # _upsert_row 会累加这些 key，需预置
         "created": 0, "updated": 0, "hit": 0,
@@ -449,7 +537,7 @@ def rescreen_stock(
         .group_by(PmwbMarketIntel.process_status).all()
     )
     detail_queue: List[int] = []
-    with httpx.Client(follow_redirects=True) as client:
+    with _new_client() as client:
         for col in OA_COLUMNS:
             try:
                 # 重筛只打标已存在行，不新增（insert=False）
@@ -460,8 +548,10 @@ def rescreen_stock(
                 db.rollback()
                 result["errors"].append(f"{col['name']}: {type(e).__name__}: {e}")
     if detail and detail_queue:
-        with httpx.Client(follow_redirects=True) as client:
-            for pk in detail_queue[:detail_limit]:
+        with _new_client() as client:
+            for idx, pk in enumerate(detail_queue[:detail_limit]):
+                if idx:
+                    _polite_delay()
                 try:
                     if _fetch_detail(db, client, pk):
                         result["detail_fetched"] += 1
@@ -482,6 +572,7 @@ def rescreen_stock(
     result["before"] = before
     result["after"] = after
     # to_* 由 _upsert_row 按实际状态迁移精确累加，不用净差（净差会把新增行计入）
+    _audit_log("rescreen", result, OA_COLUMNS)
     return result
 
 

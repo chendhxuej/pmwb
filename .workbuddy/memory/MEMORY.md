@@ -5,6 +5,7 @@
 ## 铁律
 - 邮件 AI 自测一律 dry_run；真发仅老大页面显式点击（confirm_send=true）。
 - **市场资讯（12-03）事实层不可污染**：OA 原文/摘要/快照是事实，`ai_summary` 只是整理；采集器已有 `raw_text` 禁覆盖、编辑页禁把 `summary` 回填 `raw_text`。OA 匿名只读接口 `POST /news-view/news/pageList`（栏目与关键词唯一源 `constants/market_intel.py`），首次全量只拉元数据、增量首页 500 连 20 已存在即停；不模拟登录、不定时扫全站。长正文列必须 LONGTEXT；MySQL 禁 `NULLS LAST` 用 `case`；异常必须 `db.rollback()`。
+- **内网采集管控铁律（12-03 老大定，后续所有内网信息采集方案必做）**：任何内网采集必须先评估①服务端负载影响 ②被检测/异常判定风险 ③合规授权边界 ④数据外发风险，四项写进方案才可动手。OA 架构=F5→APISIX网关→Java，无显式限流但网关有访问日志；现行采集串行无并发、QPS≈0.24、单次全量约 116 请求/8 分钟，负载可忽略、无攻击特征（不登录不越权不爆破），但有脚本特征（默认 UA+顺序翻页），管控上优先真实 UA 标识+限速抖动+错峰+留痕。采集内容为企业内部信息本地存储，**AI 汇总一律走本地模型禁走外网 LLM**。
 - **市场资讯筛选口径（12-03 二轮）三层漏斗唯一源 `constants/market_intel.py`**：L1 `newsTypeName` 三级栏目白名单（市场经营/市场纵览/客户服务/集团数据；综合管理/公司动态排除，比关键词准）；L2 `_infer_subject` 主体判定顺序=外省>江苏本省>集团实体>默认，裸"集团"是部门名泛称禁用；L3 精确主题词，**只匹配标题+摘要禁拼 source_name**（"集团客户部"曾致 11687 条假阳性）。外省归 `other_province`（各省市场动作供对标，AI 汇总放二期）。**存库值只用 code**（PROCESS_STATUS/ORIGINS 的 value 是中文展示名，仅 /meta 映射用），旧中文值已归一+兼容映射防御。存量重筛 `/market-intel/sync/rescreen`（insert=False 只打标不新增、逐行精确计数），默认列表 status=active 排除 irrelevant；stats 用不含 category 的 stats_base 防止点分类后其他卡片归零。
 - git 提交走 `~/.workbuddy/bin/git-safe-commit.sh` + 精确文件清单（禁 --all / 切分支 / worktree）；`verify_*.cjs` 需 `git add -f`；远端真态用 `git ls-remote`。
 - 取材边界：PMWB 建设本身不是老大工作内容，模块里记录的**业务内容**才是。

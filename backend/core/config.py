@@ -48,6 +48,17 @@ class Settings(BaseSettings):
     OA_NEWS_TIMEOUT: int = 20
     # 原文快照落盘目录（D:\项目\ 下，禁写 C 盘）
     MARKET_INTEL_SNAPSHOT_DIR: str = ""
+    # ── 采集管控（12-03 老大定：内网采集必评负载/检测/合规/外发四项）──
+    # 真实可溯源 UA（不伪装浏览器，便于网关日志审计时说明用途）
+    # 注：HTTP header 值必须 ASCII，故用英文标注身份，不伪装浏览器 UA
+    MARKET_INTEL_UA: str = "PMWB-MarketIntel/1.0 (local workstation; Jiangsu Mobile Digitalization Dept; owner: chendahai)"
+    # 页间随机抖动秒数（降低负载+弱化脚本固定频率特征）
+    MARKET_INTEL_DELAY_MIN: float = 0.5
+    MARKET_INTEL_DELAY_MAX: float = 1.5
+    # 低峰时段窗口（24h，逗号分隔；full/rescreen 大批量建议在这些时段跑）
+    MARKET_INTEL_OFFPEAK_WINDOWS: str = "22:00-08:00,12:00-13:30"
+    # 非低峰时段是否强制拒绝大批量采集（false=仅提示，老大手动触发优先）
+    MARKET_INTEL_OFFPEAK_ENFORCE: bool = False
 
     # 需求交付：附件 / 分析说明书 归档目录（基于 Obsidian vault 派生）
     REQUIREMENT_ATTACHMENT_DIR: str = "业务建设\\需求附件"

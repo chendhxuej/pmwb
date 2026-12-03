@@ -21,7 +21,7 @@
     </div>
 
     <div class="mi-sync-bar" v-if="syncStatus">
-      <span>已收录 {{ syncStatus.total }} 条 · OA {{ syncStatus.oa_count }} 条 · 已抓全文 {{ syncStatus.with_detail }} 条</span>
+      <span>在用 <b>{{ stats.total || 0 }}</b> 条 · 库内原始 {{ syncStatus.total }} 条（含已排除噪音，可切「已排除」回看）· 已抓全文 {{ syncStatus.with_detail }} 条</span>
       <span v-if="syncStatus.latest_publish_date">最新发布日期 {{ syncStatus.latest_publish_date }}</span>
       <span v-if="syncStatus.last_captured_at">最近采集 {{ syncStatus.last_captured_at.replace('T', ' ').slice(0, 19) }}</span>
     </div>

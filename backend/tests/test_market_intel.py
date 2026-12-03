@@ -129,3 +129,58 @@ def test_stats_not_scoped_by_category(db):
     assert r["total"] == 1, r  # 列表只 1 条 policy
     assert r["stats"].get("promo") == 1, r["stats"]  # 但 promo 卡片仍计数
     assert r["stats"]["total"] == 1, r["stats"]  # total 跟随列表口径
+
+
+# ── 采集管控加固回归（12-03 老大定：负载/检测/合规/外发四项必评）──────────
+
+def test_client_uses_traceable_ascii_ua():
+    """UA 必须真实可溯源且 ASCII（HTTP header 限制），不伪装浏览器。"""
+    from core.config import settings
+    from services.market_intel_collector import _new_client
+    ua = settings.MARKET_INTEL_UA
+    assert ua.isascii(), ua
+    assert "PMWB-MarketIntel" in ua, ua  # 明确身份标识，能被网关日志识别
+    assert "Mozilla" not in ua, ua  # 不伪装浏览器
+    with _new_client() as c:
+        assert c.headers.get("user-agent") == ua
+
+
+def test_offpeak_window_detection():
+    """错峰窗口判定：跨午夜 OR、午休窗口、高峰均正确。"""
+    from datetime import datetime as DT
+    from services.market_intel_collector import _is_offpeak
+    assert _is_offpeak(DT(2026, 12, 3, 23, 30)) is True   # 22:00-08:00 内
+    assert _is_offpeak(DT(2026, 12, 3, 3, 0)) is True    # 跨午夜另一侧
+    assert _is_offpeak(DT(2026, 12, 3, 12, 15)) is True  # 12:00-13:30 午休
+    assert _is_offpeak(DT(2026, 12, 3, 10, 0)) is False   # 高峰
+
+
+def test_offpeak_enforce_blocks_full_not_incremental(db, monkeypatch):
+    """强制错峰时：full/rescreen 被拒，incremental 小流量不受影响。"""
+    from core.config import settings
+    from services.market_intel_collector import fetch_and_store, rescreen_stock
+    monkeypatch.setattr(settings, "MARKET_INTEL_OFFPEAK_WINDOWS", "22:00-08:00")
+    monkeypatch.setattr(settings, "MARKET_INTEL_OFFPEAK_ENFORCE", True)
+    r_full = fetch_and_store(db, mode="full")
+    assert r_full.get("blocked") is True and r_full.get("errors"), r_full
+    r_rescreen = rescreen_stock(db)
+    assert r_rescreen.get("blocked") is True, r_rescreen
+    # 增量模式不受门禁（用小 max_rows，且关抖动避免测试变慢）
+    monkeypatch.setattr(settings, "MARKET_INTEL_DELAY_MAX", 0.0)
+    r_inc = fetch_and_store(db, mode="incremental", max_rows=1, with_detail=False)
+    assert r_inc.get("blocked") is None, r_inc
+    assert r_inc.get("list_scanned", 0) > 0, r_inc
+
+
+def test_audit_log_writes_to_d_drive(monkeypatch, tmp_path):
+    """采集留痕写 JSONL，且路径在 D:\\项目\\ 下（禁写 C 盘）。"""
+    from core.config import settings
+    from services.market_intel_collector import _audit_log, _snapshot_root
+    fp = _snapshot_root().resolve().parent / "collect_audit.jsonl"
+    _audit_log("incremental", {"created": 0, "errors": []}, [])
+    assert fp.exists(), fp
+    assert str(fp).lower().startswith("d:\\项目\\"), fp
+    last = fp.read_text(encoding="utf-8").strip().splitlines()[-1]
+    import json
+    entry = json.loads(last)
+    assert entry["mode"] == "incremental" and "ua" in entry, entry

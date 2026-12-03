@@ -120,6 +120,7 @@ try {
   ok('状态筛选默认「在用」', (statusSelectText || '').includes('在用'), `sel=${(statusSelectText||'').replace(/\n/g,' ').slice(0,40)}`)
   const subtitleText = await cdp.eval(`document.body.innerText`)
   ok('副标题标注外省对标口径', (subtitleText || '').includes('外省经验供对标'))
+  ok('同步条明确区分在用/库内原始口径', (subtitleText || '').includes('库内原始') && (subtitleText || '').includes('含已排除'))
   // 层级下拉展开应含「外省对标」选项
   await cdp.eval(`(() => { const items=document.querySelectorAll('.el-form-item'); for(const it of items){ if(it.innerText.includes('层级')){ const s=it.querySelector('.el-select'); if(s){ s.click(); return true } } } return false })()`)
   await sleep(500)
