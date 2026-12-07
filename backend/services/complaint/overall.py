@@ -27,7 +27,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from services.complaint.config import RETENTION_DAYS, TERMINAL_STATUSES
-from services.complaint.metrics import week_bounds
+from services.complaint.metrics import week_bounds, next_week, week_date_meta
 from services.complaint import import_status
 
 # ── 整体视图规则常量（唯一源；调口径只改这里）──────────────────────
@@ -56,7 +56,7 @@ def collect(db: Session) -> Dict:
 
     total = len(rows)
     if not total:
-        return {"scope": {"total": 0, "weeks": 0}, "trend": [], "trend_summary": {},
+        return {"scope": {"total": 0, "weeks": 0, "missing_weeks": []}, "trend": [], "trend_summary": {},
                 "categories": [], "top_problems": [], "problem_coverage": {},
                 "closure": {}, "conclusions": [],
                 "import_status": import_status.collect(db)}
@@ -70,6 +70,20 @@ def collect(db: Session) -> Dict:
         if r["week"]:
             by_week[r["week"]].append(r)
     weeks = sorted(by_week)
+
+    # 有数据周之间「整周没有任何导入数据」的自然周（如 2026-11-13~11-26 缺口的
+    # W47）：只作为覆盖缺口说明返回，**不补 0 进 trend、不参与周均/异常判定**，
+    # 否则会把「没导数据」误读成「业务量为 0」。补齐该时段明细后自动消失。
+    seen_weeks = set(weeks)
+    missing_weeks: List[Dict] = []
+    if weeks:
+        cur, last = weeks[0], weeks[-1]
+        while cur != last:
+            cur = next_week(cur)
+            if cur not in seen_weeks:
+                meta = week_date_meta(cur)
+                missing_weeks.append({"week": cur, "date_range": meta["date_range"],
+                                     "full_range": meta["full_range"]})
 
     week_days = {
         w: len({r["created_time"].date() for r in rs if r["created_time"]})
@@ -99,6 +113,7 @@ def collect(db: Session) -> Dict:
     trend: List[Dict] = []
     anomalies: List[Dict] = []
     for i, w in enumerate(weeks):
+        meta = week_date_meta(w)
         cnt = len(by_week[w])
         batch = sum(1 for r in by_week[w] if r["is_batch"])
         is_complete = w in complete_weeks
@@ -121,10 +136,12 @@ def collect(db: Session) -> Dict:
             anomalies.append({
                 "week": w, "total": cnt, "type": anomaly, "z": z,
                 "wow_pct": wow, "vs_avg_pct": round((cnt / mu - 1) * 100, 1) if mu else None,
+                "date_range": meta["date_range"],
             })
         trend.append({
             "week": w, "total": cnt, "batch": batch, "days": week_days[w],
             "complete": is_complete, "anomaly": anomaly, "z": z, "wow_pct": wow,
+            **meta,
         })
 
     peak = max(complete_weeks, key=lambda w: len(by_week[w])) if complete_weeks else ""
@@ -262,6 +279,9 @@ def collect(db: Session) -> Dict:
             "in_progress_days": week_days.get(in_progress_week, 0) if in_progress_week else 0,
             "min_effective_days": MIN_EFFECTIVE_DAYS,
             "recent_complete_weeks": recent,
+            # 覆盖缺口（只有「有数据周之间整周无数据」才出现），供报告/看板标注，
+            # 不是统计口径字段：不进 trend、不计入 weeks、不影响周均。
+            "missing_weeks": missing_weeks,
         },
         "trend": trend,
         "trend_summary": trend_summary,

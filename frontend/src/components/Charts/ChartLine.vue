@@ -19,6 +19,10 @@ const props = defineProps({
   smooth: { type: Boolean, default: true },
   area: { type: Boolean, default: true },
   height: { type: String, default: '300px' },
+  // 可选增强（默认关闭，其他调用方行为完全不变）：
+  // 全貌趋势图用它显示「周次 + 完整日期区间 + 是否完整周」，X 轴两行标签
+  tooltipFormatter: { type: Function, default: null },
+  axisLabelOpt: { type: Object, default: () => ({}) },
 })
 
 const chartOption = computed(() => {
@@ -30,6 +34,7 @@ const chartOption = computed(() => {
       trigger: 'axis',
       backgroundColor: 'rgba(255,255,255,0.9)',
       borderColor: '#e4e7ed',
+      ...(props.tooltipFormatter ? { formatter: props.tooltipFormatter } : {}),
     },
     legend: hasMultiSeries ? { data: props.series.map(s => s.name), bottom: 0 } : undefined,
     grid: { left: 40, right: 20, top: 20, bottom: hasMultiSeries ? 40 : 30 },
@@ -37,7 +42,7 @@ const chartOption = computed(() => {
       type: 'category',
       data: hasMultiSeries ? props.xData : props.data.map(d => d.name),
       axisLine: { lineStyle: { color: '#e4e7ed' } },
-      axisLabel: { color: '#909399', fontSize: 11 },
+      axisLabel: { color: '#909399', fontSize: 11, ...props.axisLabelOpt },
     },
     yAxis: {
       type: 'value',

@@ -70,16 +70,26 @@
           :class="a.type === 'spike' ? 'is-danger' : 'is-success'"
           :title="`偏离周均 ${a.vs_avg_pct}%，z=${a.z}，点击下钻该周`"
           @click="emitDrill({ week: a.week }, `整体·异常波动周 ${a.week}`)">
-          {{ a.type === 'spike' ? '▲ 突增' : '▼ 骤降' }} {{ a.week }} · {{ a.total }} 单
+          {{ a.type === 'spike' ? '▲ 突增' : '▼ 骤降' }} {{ a.week }}（{{ a.date_range || weekRange(a.week) }}）· {{ a.total }} 单
         </span>
         <span v-for="w in d.scope.incomplete_weeks || []" :key="w" class="ov-chip is-muted"
           :title="`有效天数 < ${d.scope.min_effective_days}，仅计入总量，不参与周均/异常判定`">
-          ○ {{ w }} 不完整周
+          ○ {{ w }}（{{ weekRange(w) }}）不完整周
+        </span>
+        <span v-for="m in d.scope.missing_weeks || []" :key="m.week" class="ov-chip is-danger"
+          :title="`${m.full_range} 整周无导入数据，未纳入趋势；补齐明细后自动恢复`">
+          ⚠ {{ m.week }}（{{ m.date_range }}）无导入数据
         </span>
         <span class="ov-chip is-plain">周均基线 {{ ts.avg_week }} 单 · 判定阈值 ±{{ ts.sigma_threshold }}σ / 环比 ±{{ ts.wow_threshold }}%</span>
       </div>
-      <ChartLine :x-data="trendX" :series="trendSeries" height="250px" />
-      <div class="hint ov-foot">首尾不完整周仍画在趋势里，但已在上方标注；异常判定只基于完整周（{{ ts.complete_week_cnt }} 个）。</div>
+      <ChartLine :x-data="trendX" :series="trendSeries" height="250px"
+        :tooltip-formatter="trendTooltip" :axis-label-opt="{ fontSize: 9, interval: 0, lineHeight: 12 }" />
+      <div class="hint ov-foot">X 轴第一行为周次、第二行为该周周一日期，悬浮可看完整区间（周一~周日）与是否完整周；首尾不完整周仍画在趋势里，但已在上方标注，异常判定只基于完整周（{{ ts.complete_week_cnt }} 个）。</div>
+      <div v-if="(d.scope.missing_weeks || []).length" class="hint ov-foot">
+        ⚠ 数据覆盖缺口：<template v-for="m in d.scope.missing_weeks" :key="m.week"><b>{{ m.week }}（{{ m.full_range }}）</b>&nbsp;</template>
+        整周无导入数据，未纳入趋势；不完整周已排除周均与异常判定，周均基线 {{ ts.avg_week }} 单只由
+        {{ ts.complete_week_cnt }} 个完整周计算，缺口不会拉低周均。补齐该时段明细后自动恢复。
+      </div>
 
       <!-- 四、三栏：分类占比 / 高频问题 / 处理状态与闭环 -->
       <div class="ov-panels">
@@ -196,7 +206,20 @@ const actionTotal = computed(() => Object.values(cl.value.actions || {})
 
 const pieData = computed(() => (d.value.categories || [])
   .map(c => ({ value: c.cnt, name: c.name })))
-const trendX = computed(() => (d.value.trend || []).map(t => t.week.replace(/^\d{4}-/, '')))
+// X 轴两行：第一行周次、第二行该周周一日期。日期元数据唯一来源是
+// metrics.week_date_meta（经 /overall.trend 返回），前端不按字符串自己推算。
+const trendX = computed(() => (d.value.trend || []).map(t => {
+  const short = t.week.replace(/^\d{4}-/, '')
+  return t.date_from ? `${short}\n${t.date_from}` : short
+}))
+const weekRange = (w) => (d.value.trend || []).find(t => t.week === w)?.date_range || ''
+const trendTooltip = (p) => {
+  const i = p?.[0]?.dataIndex ?? 0
+  const t = (d.value.trend || [])[i] || {}
+  const flag = t.complete ? '完整周' : '不完整周（不参与周均/异常判定）'
+  const lines = (p || []).map(x => `${x.marker || ''}${x.seriesName} ${x.value}`).join('<br/>')
+  return `<b>${t.week || ''}</b>　${t.date_range || t.full_range || ''}<br/>${flag}<br/>${lines}`
+}
 const trendSeries = computed(() => {
   const rows = d.value.trend || []
   return [

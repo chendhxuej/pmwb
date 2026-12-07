@@ -26,7 +26,9 @@ ECHARTS_SRC = Path(r"D:\项目\个人工作台系统\frontend\node_modules\echar
 #     表头/章节文案「累计 ≥5 单」按实际本周口径改为「本周 ≥5 单」。
 # 5 = 2026-12-07 全貌章趋势标题「16 周」写死改为 scope.weeks 动态值
 #     （补导 W48/W49/W50 后覆盖周数 16→19，标题必须与趋势图 X 轴一致）。
-REPORT_VERSION = 5
+# 6 = 2026-12-07 趋势 X 轴周次补两行日期（W48 / 11/23）+ 悬浮完整区间，
+#     异常/不完整周带日期，并标注「整周无导入数据」的覆盖缺口（只说明、不补 0）。
+REPORT_VERSION = 6
 
 _ECHARTS_INLINE: Dict[str, str] = {}
 
@@ -152,9 +154,12 @@ def _overall_block(ov: Optional[Dict]) -> Tuple[str, str]:
         tag = ('<span class="tag t-red">突增</span>' if a.get("type") == "spike"
                else '<span class="tag t-green">骤降</span>')
         dev = a.get("vs_avg_pct")
+        # 周次下方补日期区间：只有「Wxx」时无法对应到具体哪一周（2026-12-07）
+        wk = ('<b>%s</b><br><span style="color:#98a6ba;font-size:11px">%s</span>'
+              % (escape(str(a.get("week"))), escape(str(a.get("date_range") or ""))))
         anomaly_rows.append(
-            "<tr><td><b>%s</b></td><td>%s</td><td><b>%s</b> 单</td><td>%s%%</td></tr>"
-            % (a.get("week"), tag, a.get("total"), dev if dev is not None else "—"))
+            "<tr><td>%s</td><td>%s</td><td><b>%s</b> 单</td><td>%s%%</td></tr>"
+            % (wk, tag, a.get("total"), dev if dev is not None else "—"))
     anomaly_html = "".join(anomaly_rows) or (
         '<tr><td colspan="4" style="text-align:center;color:#98a6ba">完整周未见显著异常波动</td></tr>')
 
@@ -204,9 +209,12 @@ def _overall_block(ov: Optional[Dict]) -> Tuple[str, str]:
     concl_html = "".join(concl_rows) or "<li>暂无结论。</li>"
 
     incomplete = scope.get("incomplete_weeks") or []
+    inc_range = {t["week"]: (t.get("date_range") or "") for t in trend}
+    inc_labels = "、".join(
+        ("%s（%s）" % (w, inc_range[w])) if inc_range.get(w) else w for w in incomplete)
     incomplete_note = (
         "不完整周 %d 个（%s）：有效天数 &lt; %s，仅计入总量，不参与周均与异常判定。"
-        % (len(incomplete), "、".join(incomplete), scope.get("min_effective_days", 5))
+        % (len(incomplete), inc_labels, scope.get("min_effective_days", 5))
         if incomplete else "全部自然周均为完整周。")
     scope_note = ("范围 %s ~ %s｜%s 个自然周｜数据截至 %s｜%s 个完整周参与周均与异常判定"
                   % (scope.get("first_date", "—"), scope.get("last_date", "—"),
@@ -222,17 +230,32 @@ def _overall_block(ov: Optional[Dict]) -> Tuple[str, str]:
 
     # 图表 JS：普通字符串拼接（避开大模板 f-string 的花括号转义），
     # 且放在脚本最后 + try/catch，失败不影响周维度 pie/daily/trend 三张图。
-    weeks_short = [t["week"].split("-", 1)[1] if "-" in t["week"] else t["week"] for t in trend]
+    # X 轴两行：第一行周次、第二行该周周一日期（仅 W48 无法对应具体哪一周）。
+    # 日期元数据一律来自 overall.trend（其唯一实现是 metrics.week_date_meta），
+    # 模板不自己推算日期；旧版 overall 无该字段时自动退回纯周次，不会报错。
+    weeks_short: List[str] = []
+    ov_meta = []
+    for t in trend:
+        short = (t.get("week_short")
+                 or (t["week"].split("-", 1)[1] if "-" in t["week"] else t["week"]))
+        df = t.get("date_from") or ""
+        weeks_short.append(f"{short}\n{df}" if df else short)
+        ov_meta.append({"week": t["week"], "range": t.get("date_range") or "",
+                        "total": t.get("total"), "complete": bool(t.get("complete"))})
     vals = [t.get("total") for t in trend]
     avg = ts.get("avg_week") or 0
     avg_line = [avg] * len(trend)
     chart_js = (
-        "try{echarts.init(document.getElementById('ovTrend')).setOption({"
-        "tooltip:{trigger:'axis'},"
+        "try{var OVM=" + json.dumps(ov_meta, ensure_ascii=False) + ";"
+        "echarts.init(document.getElementById('ovTrend')).setOption({"
+        "tooltip:{trigger:'axis',formatter:function(p){"
+        "var m=OVM[(p&&p[0]?p[0].dataIndex:0)]||{};"
+        "return '<b>'+(m.week||'')+'</b>　'+(m.range||'')+'<br/>周单量 '+(m.total||0)+' 单<br/>'"
+        "+(m.complete?'完整周':'不完整周（不参与周均/异常判定）');}},"
         "legend:{data:['周单量','完整周周均'],top:0,right:10,textStyle:{fontSize:12}},"
-        "grid:{top:44,bottom:34,left:48,right:24},"
+        "grid:{top:44,bottom:44,left:48,right:24},"
         "xAxis:{type:'category',data:" + json.dumps(weeks_short, ensure_ascii=False) +
-        ",axisLabel:{fontSize:10}},"
+        ",axisLabel:{fontSize:9,interval:0,lineHeight:12}},"
         "yAxis:{type:'value',name:'单'},"
         "series:["
         "{name:'周单量',type:'line',smooth:true,symbolSize:6,data:" + json.dumps(vals) +
@@ -240,6 +263,19 @@ def _overall_block(ov: Optional[Dict]) -> Tuple[str, str]:
         "{name:'完整周周均',type:'line',data:" + json.dumps(avg_line) +
         ",symbol:'none',lineStyle:{type:'dashed',width:1.5,color:'#98a6ba'}}"
         "]});}catch(e){}")
+
+    # 覆盖缺口标注：只说明「该周没导入数据」，不补 0、不改周均/异常口径。
+    # 补齐明细后 missing_weeks 自动变空，这段提示随之消失。
+    missing = scope.get("missing_weeks") or []
+    missing_note = ""
+    if missing:
+        seg = "、".join("%s（%s）" % (m.get("week"), m.get("full_range") or m.get("date_range"))
+                       for m in missing)
+        missing_note = (
+            '<div class="note warn">数据覆盖缺口：<b>%s</b> 整周无导入数据，未纳入趋势；'
+            '上述不完整周有效天数不足，均已排除周均与异常判定。完整周周均 <b>%s</b> 单'
+            '只由 %s 个完整周计算，缺口不会拉低周均。补齐该时段明细后趋势自动恢复。</div>'
+            % (escape(seg), avg, scope.get("complete_weeks", 0)))
 
     sigma_th = ts.get("sigma_threshold", 1.5)
     wow_th = ts.get("wow_threshold", 50)
@@ -253,6 +289,9 @@ def _overall_block(ov: Optional[Dict]) -> Tuple[str, str]:
         f'  <div class="kpi">{kpi_html}</div>',
         f'  <div class="sub-h">{scope.get("weeks", 0)} 周投诉量趋势（虚线 = 完整周周均 {avg} 单）</div>',
         '  <div id="ovTrend" class="chart" style="height:280px"></div>',
+        '  <div class="note">X 轴第一行为周次、第二行为该周周一日期；鼠标悬浮可看完整区间'
+        '（周一~周日）与是否完整周，异常/不完整周日期见下方表格与说明。</div>',
+        missing_note,
         '  <div class="sub-h">异常波动周（仅完整周参与判定）</div>',
         '  <table><thead><tr><th>周次</th><th>类型</th><th>单量</th><th>偏离周均</th></tr></thead>'
         f'<tbody>{anomaly_html}</tbody></table>',

@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import os
 import urllib.request
+from datetime import date
 from urllib.parse import urlencode
 
 BASE = os.environ.get("PMWB_BASE", "http://127.0.0.1:8000")
@@ -137,6 +138,49 @@ ok("识别到 W37 骤降", any(a["week"] == "2026-W37" and a["type"] == "dip"
                        for a in ts["anomaly_weeks"]))
 ok("trend 每项含 days/complete/anomaly 字段", all(
    {"days", "complete", "anomaly"} <= set(t) for t in trend))
+
+# ── 二b、周次 → 日期元数据（2026-12-07；唯一实现 metrics.week_date_meta）──
+# 断言按 ISO 周历动态推导，禁止写死 W47 / 11/16 之类快照值。
+def _monday(w: str) -> date:
+    y, n = w.split("-W")
+    return date.fromisocalendar(int(y), int(n), 1)
+
+
+def _next_week(w: str) -> str:
+    d = date.fromordinal(_monday(w).toordinal() + 7)
+    y, n, _ = d.isocalendar()
+    return f"{y}-W{n:02d}"
+
+
+def _meta_of(d: date) -> tuple:
+    sun = date.fromordinal(d.toordinal() + 6)
+    return (d.strftime("%m/%d"), sun.strftime("%m/%d"),
+            f'{d.strftime("%m/%d")}~{sun.strftime("%m/%d")}', str(d), str(sun))
+
+
+ok("trend 每项含周次日期元数据", all(
+   {"week_short", "date_from", "date_to", "date_range", "full_from", "full_to", "full_range"}
+   <= set(t) for t in trend))
+_bad = [t["week"] for t in trend
+        if (t["date_from"], t["date_to"], t["date_range"], t["full_from"], t["full_to"])
+        != _meta_of(_monday(t["week"]))]
+ok("周次日期区间 = ISO 周一~周日（逐周校验）", not _bad, str(_bad))
+_seen = {t["week"] for t in trend}
+_expected_missing, _cur = [], trend[0]["week"]
+while _cur != trend[-1]["week"]:
+    _cur = _next_week(_cur)
+    if _cur not in _seen:
+        _expected_missing.append(_cur)
+_miss = s.get("missing_weeks") or []
+ok("覆盖缺口周集合 == 有数据周之间的空周（动态推导）",
+   sorted(m["week"] for m in _miss) == sorted(_expected_missing),
+   f"api={[m['week'] for m in _miss]} expected={_expected_missing}")
+ok("缺口周带日期且未混入 trend / 周均判定", all(
+   (m.get("date_range") and m.get("full_range"))
+   and m["week"] not in _seen
+   and m["week"] not in (s["incomplete_weeks"] or [])
+   and m["week"] not in s["recent_complete_weeks"] for m in _miss),
+   str([(m.get("week"), m.get("date_range")) for m in _miss]))
 
 print("\n── 三、展示 = 下钻 = 导出（逐条）──")
 for c in d["categories"]:

@@ -48,6 +48,35 @@ def prev_week(week: str) -> str:
     return f"{y}-W{w:02d}"
 
 
+def next_week(week: str) -> str:
+    """'2026-W46' → '2026-W47'；跨年按 ISO 周历，禁字符串 +1。"""
+    start, _ = week_bounds(week)
+    d = start + timedelta(days=7)
+    y, w, _ = d.isocalendar()
+    return f"{y}-W{w:02d}"
+
+
+def week_date_meta(week: str) -> dict:
+    """周编码 → 展示用日期元数据（**唯一实现**）。
+
+    '2026-W48' → {'week_short': 'W48', 'date_from': '11/23',
+                  'date_to': '11/29', 'date_range': '11/23~11/29',
+                  'full_range': '2026-11-23 ~ 2026-11-29', ...}
+
+    ISO 周为周一~周日；报告与看板的 X 轴、悬浮提示、异常/不完整周标签
+    一律消费这里的数据，禁止前端自己按字符串推算日期。
+    """
+    start, end_exclusive = week_bounds(week)
+    end = end_exclusive - timedelta(days=1)
+    a, b = start.strftime("%m/%d"), end.strftime("%m/%d")
+    return {
+        "week_short": week.split("-", 1)[1] if "-" in week else week,
+        "date_from": a, "date_to": b, "date_range": f"{a}~{b}",
+        "full_from": str(start.date()), "full_to": str(end.date()),
+        "full_range": f"{start.date()} ~ {end.date()}",
+    }
+
+
 def recent_weeks(week: str, n: int = 8) -> List[str]:
     """返回截至 week 的最近 n 个自然周（含自身，正序）。"""
     out = [week]

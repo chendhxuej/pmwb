@@ -217,6 +217,21 @@ async function main() {
     const ver = /<meta name="pmwb-report-version" content="(\d+)"/.exec(html)
     ok('下载件模板版本 >= 3（含全周期全貌章）', !!ver && Number(ver[1]) >= 3,
       ver ? `v${ver[1]}` : 'missing')
+    // 2026-12-07 v6：周次补日期。周数从报告标题动态取，禁写死 19。
+    ok('下载件模板版本 >= 6（趋势周次带日期）', !!ver && Number(ver[1]) >= 6,
+      ver ? `v${ver[1]}` : 'missing')
+    const weekCnt = Number((/<div class="sub-h">(\d+) 周投诉量趋势/.exec(html) || [])[1] || 0)
+    const twoLine = [...html.matchAll(/"(W\d{2})\\n(\d{2}\/\d{2})"/g)]
+    ok('下载件趋势 X 轴两行标签（周次 + 该周周一日期）',
+      weekCnt > 0 && twoLine.length >= weekCnt - 1, `${twoLine.length} / ${weekCnt} 周`)
+    ok('下载件悬浮提示含完整区间与完整周标记',
+      html.includes('var OVM=') && html.includes('formatter:function(p)') &&
+      html.includes('不完整周（不参与周均/异常判定）'))
+    if (html.includes('数据覆盖缺口')) {
+      ok('缺口说明写明「整周无导入数据 / 不补 0 / 周均不受影响」',
+        html.includes('整周无导入数据') && html.includes('缺口不会拉低周均') &&
+        html.includes('补齐该时段明细后趋势自动恢复'))
+    }
     ok('下载件 ECharts 内联（>500KB 自包含，离线不缺资源）', html.length > 500000,
       `${html.length} chars`)
     ok('下载件无外链脚本',

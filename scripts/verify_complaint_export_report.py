@@ -241,6 +241,17 @@ def main() -> int:
     _vm = _re.search(r'<meta name="pmwb-report-version" content="(\d+)"', txt)
     ok("报告模板版本 >= 3（含全周期全貌章）",
        bool(_vm) and int(_vm.group(1)) >= 3, _vm.group(1) if _vm else "missing")
+    # 2026-12-07 v6：X 轴周次补日期（两行标签 + 悬浮完整区间 + 缺口标注）
+    ok("报告模板版本 >= 6（趋势周次带日期）",
+       bool(_vm) and int(_vm.group(1)) >= 6, _vm.group(1) if _vm else "missing")
+    _two = _re.findall(r'"(W\d{2})\\n(\d{2}/\d{2})"', txt)
+    ok("全貌趋势 X 轴为「周次 + 该周周一日期」两行标签",
+       len(_two) >= SCOPE_WEEKS - 1, f"{len(_two)} / {SCOPE_WEEKS} 周")
+    ok("趋势悬浮提示含完整区间与完整周标记",
+       "var OVM=" in txt and "formatter:function(p)" in txt
+       and "不完整周（不参与周均/异常判定）" in txt)
+    ok("异常波动周表周次带日期区间", bool(_re.search(
+       r'<b>\d{4}-W\d{2}</b><br><span[^>]*>\d{2}/\d{2}~\d{2}/\d{2}</span>', txt)))
     ok("全貌章在周维度六章之前",
        txt.find("全周期投诉全貌") < txt.find("一、本周概览与波动"))
     ok("全貌章标注两种口径不可加总", "不可互相加总或核对" in txt)
@@ -249,6 +260,18 @@ def main() -> int:
     ok(f"{IP_WEEK} 报告同样含全貌章（全表口径与周次无关）", "全周期投诉全貌" in txt2)
     _, _, ov = js("/api/v1/complaint/overall")
     o = ov.get("data") or {}
+    _miss = (o.get("scope") or {}).get("missing_weeks") or []
+    if _miss:
+        ok("报告标注数据覆盖缺口（整周无导入数据）",
+           "数据覆盖缺口" in txt and "整周无导入数据" in txt
+           and all(m["week"] in txt for m in _miss),
+           str([m["week"] for m in _miss]))
+        ok("缺口周未混入趋势 X 轴（不补 0）",
+           all(m["week"].split("-", 1)[1] not in [x[0] for x in _two] for m in _miss))
+        ok("缺口说明声明周均不受影响",
+           "缺口不会拉低周均" in txt and "补齐该时段明细后趋势自动恢复" in txt)
+    else:
+        ok("无缺口周时报告不带缺口提示", "数据覆盖缺口" not in txt)
     ok("全貌总量 meta 与 /overall 一致",
        f'<meta name="pmwb-report-overall-total" content="{(o.get("scope") or {}).get("total")}">' in txt)
     ok("全貌 KPI 总量与 /overall 一致",

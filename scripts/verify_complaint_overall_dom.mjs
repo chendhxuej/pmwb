@@ -210,6 +210,30 @@ async function main() {
       s.incomplete_weeks.every(w => chart.chips.some(x => x.includes(w) && x.includes('不完整周'))),
       chart.chips.join(' | ').slice(0, 150))
 
+    // ── 2b. 周次 ↔ 日期（2026-12-07）：真实 DOM 上逐周核对，基线取自接口 ──
+    const meta = await cdp.eval(`(() => ({
+      hints: [...document.querySelectorAll('.ov-card .hint')].map(e => e.textContent.trim()),
+      chips: [...document.querySelectorAll('.ov-chip')].map(e => e.textContent.trim()),
+    }))()`).catch(() => ({ hints: [], chips: [] }))
+    ok('趋势说明写明「X 轴两行周次+周一日期 / 悬浮看完整区间」',
+      meta.hints.some(h => h.includes('X 轴第一行为周次') && h.includes('周一日期') && h.includes('悬浮')))
+    const labelled = [...ts.anomaly_weeks, ...s.incomplete_weeks.map(w => ({ week: w }))]
+    ok('异常周 / 不完整周 chips 均带日期区间（逐周核对接口 date_range）',
+      labelled.every(a => {
+        const t = d.trend.find(x => x.week === a.week)
+        return !!t && meta.chips.some(c => c.includes(a.week) && c.includes(t.date_range))
+      }), `checked=${labelled.length}`)
+    const miss = s.missing_weeks || []
+    if (miss.length) {
+      ok('整体区标注数据覆盖缺口（整周无导入数据、不补 0、周均不受影响）',
+        meta.hints.some(h => h.includes('数据覆盖缺口') && h.includes('整周无导入数据') &&
+          h.includes('缺口不会拉低周均') && h.includes('补齐该时段明细后自动恢复')) &&
+        miss.every(m => meta.chips.some(c => c.includes(m.week) && c.includes('无导入数据'))),
+        miss.map(m => m.week).join(','))
+    } else {
+      ok('无缺口周时不显示缺口提示', !meta.hints.some(h => h.includes('数据覆盖缺口')))
+    }
+
     // ── 3. 三栏内容 ──
     console.log('\n▶ 分类占比 / 高频问题 / 闭环状态')
     const panels = await cdp.eval(`(() => {
