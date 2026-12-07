@@ -63,6 +63,10 @@ export const complaintApi = {
   getOverall() {
     return request.get('/complaint/overall')
   },
+  // 最近一次导入摘要（净新增 / 日期范围 / 涉及周 / 待自动补跑）；只读 import_batch
+  getImportStatus() {
+    return request.get('/complaint/import-status')
+  },
   getMetrics(week) {
     return request.get('/complaint/metrics', { params: week ? { week } : {} })
   },

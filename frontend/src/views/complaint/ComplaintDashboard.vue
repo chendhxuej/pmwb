@@ -21,6 +21,33 @@
       </template>
     </PageHeader>
 
+    <!-- 最近一次导入（2026-12-07）：页面/命令行导入都不会推送给已打开的标签页，
+         把「净新增多少单、覆盖到哪一天、落在哪些周、是否还有 AI 待补跑」摆在第一屏，
+         避免导入后看着像「信息没更新」。数据只读 import_status（唯一实现）。 -->
+    <div v-if="importStatus.has_import" class="import-hint"
+         :class="{ 'is-pending': (importStatus.pending || 0) > 0 }">
+      <span class="import-hint__dot" />
+      <div class="import-hint__main">
+        <strong>最近导入</strong>
+        净新增 <b>{{ importStatus.new_count }}</b> 单
+        <span class="import-hint__sep">·</span>
+        数据范围 {{ importStatus.date_from }} ~ {{ importStatus.date_to }}
+        <span class="import-hint__sep">·</span>
+        涉及 {{ (importStatus.weeks || []).join(' / ') }}
+        <span class="import-hint__sep">·</span>
+        入库 {{ importStatus.imported_at }}
+        <span class="import-hint__sep">·</span>
+        全量 {{ importStatus.total }} 单，数据截至 {{ importStatus.data_until }}
+      </div>
+      <el-tooltip v-if="(importStatus.pending || 0) > 0"
+                  content="AI 归类通道暂不可用，这些单保持未归类；通道恢复后系统自动补跑，不转人工、不降级关键词、不造数。分析完成后点「刷新」更新页面。"
+                  placement="bottom">
+        <span class="import-hint__tag is-warning">待自动补跑 {{ importStatus.pending }} 单</span>
+      </el-tooltip>
+      <span v-else class="import-hint__tag is-success">分析已完成</span>
+      <button class="import-hint__refresh" type="button" @click="loadAll">刷新</button>
+    </div>
+
     <!-- 整体投诉全貌（2026-11-11）：进入页面第一屏即可判断全貌 / 重点问题 / 异常波动。
          独立组件，下钻复用本页唯一的 TicketDrillDrawer；下方周维度区块原样不动。 -->
     <OverallOverview :data="overall" @drill="drill" />
@@ -403,7 +430,7 @@
 
     <el-empty v-else description="暂无投诉数据，请先上传工单" />
 
-    <ComplaintUploadDialog v-model="uploadVisible" @done="loadAll" />
+    <ComplaintUploadDialog v-model="uploadVisible" @imported="loadAll" />
     <TicketDrillDrawer v-model="drillVisible" :filters="drillFilters" :title="drillTitle" />
   </div>
 </template>
@@ -428,6 +455,8 @@ const uploadVisible = ref(false)
 const metrics = ref({})
 // 整体投诉全貌（全量/跨周期），与周维度 metrics 并列，不复用同一份数据
 const overall = ref({})
+// 最近一次导入摘要：与整体全貌同源刷新，不参与任何统计口径
+const importStatus = ref({})
 
 // 主要投诉点速览（新闭集，与「主要投诉点」页同源）
 const mpSummary = ref({})
@@ -585,12 +614,15 @@ async function loadAll() {
   try {
     // 整体全貌与单周指标并行取，各自 catch：后端尚未加载 /overall 时，
     // 周维度 6 个区块仍照常可用（整体区 v-if 自动不渲染），不会整页空白。
+    // 最近导入摘要随 /overall 一并返回；旧后端无该字段时提示条自动不渲染，
+    // 不额外发请求（避免 404 触发全局错误提示）。
     const [m, ov] = await Promise.all([
       complaintApi.getMetrics(selectedWeek.value || undefined).catch(() => ({})),
       complaintApi.getOverall().catch(() => ({})),
     ])
     overall.value = ov || {}
     metrics.value = m || {}
+    importStatus.value = (ov || {}).import_status || {}
     if (metrics.value.week) {
       if (!selectedWeek.value) selectedWeek.value = metrics.value.week
       if (!weekOptions.value.includes(metrics.value.week)) {
@@ -707,6 +739,31 @@ onMounted(loadAll)
 </script>
 
 <style scoped>
+/* 最近一次导入提示条：只用 design.css 令牌，不新增硬编码颜色 */
+.import-hint {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px;
+  margin-bottom: 12px; padding: 9px 14px;
+  background: var(--accent-soft); border: 1px solid var(--border);
+  border-radius: 8px; font-size: 12px; color: var(--text-secondary); line-height: 1.6;
+}
+.import-hint.is-pending { background: var(--warning-soft); }
+.import-hint__dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+.import-hint.is-pending .import-hint__dot { background: var(--warning); }
+.import-hint__main { flex: 1 1 auto; min-width: 0; }
+.import-hint__main strong { margin-right: 6px; color: var(--text-primary); }
+.import-hint__main b { font-size: 13px; color: var(--accent); }
+.import-hint__sep { margin: 0 4px; color: var(--text-muted); }
+.import-hint__tag { flex: none; padding: 2px 9px; border-radius: 999px; font-size: 11px; }
+.import-hint__tag.is-warning {
+  color: var(--warning); background: var(--surface); border: 1px solid var(--border);
+}
+.import-hint__tag.is-success { color: var(--success); background: var(--success-soft); }
+.import-hint__refresh {
+  flex: none; padding: 2px 4px; border: 0; background: transparent;
+  color: var(--accent); font-size: 12px; cursor: pointer;
+}
+.import-hint__refresh:hover { color: var(--accent-hover); }
+
 .dashboard-body {
   display: flex;
   flex-direction: column;

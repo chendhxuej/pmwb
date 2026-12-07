@@ -196,6 +196,36 @@ async function main() {
     const TARGET_WEEK = process.env.PMWB_DASH_WEEK || recent[recent.length - 1] || ''
     ok('动态基准周可取（最近完整周）', !!TARGET_WEEK, TARGET_WEEK)
 
+    // ── 0. 最近一次导入提示条（2026-12-07：导入后页面「看着没更新」）──
+    // 基线全部从 /import-status 动态取，禁写死 6 / 1655 等快照值。
+    console.log('\n▶ 最近一次导入提示条')
+    let imp = null
+    try { imp = await apiJson('/api/v1/complaint/import-status', token) } catch { /* 旧后端无此端点 */ }
+    ok('导入摘要端点可用（需新后端）', !!imp && imp.has_import === true,
+      imp ? `new=${imp.new_count} total=${imp.total}` : 'missing')
+    ok('提示条挂载', await openDashboard(cdp, ''))
+    await sleep(1800)
+    const hint = await cdp.eval(`(() => {
+      const e = document.querySelector('.complaint-dashboard .import-hint')
+      if (!e) return null
+      return { text: (e.innerText || '').replace(/\\s+/g, ' ').trim(),
+               pending: e.classList.contains('is-pending'),
+               hasRefresh: !!e.querySelector('.import-hint__refresh') }
+    })()`).catch(() => null)
+    if (imp && imp.has_import) {
+      ok('提示条净新增 = 接口 new_count', !!hint && hint.text.includes(`净新增 ${imp.new_count} 单`),
+        hint ? hint.text.slice(0, 150) : 'null')
+      ok('提示条全量 = 接口 total', !!hint && hint.text.includes(`全量 ${imp.total} 单`),
+        `total=${imp.total}`)
+      ok('提示条数据截至 = 接口 data_until', !!hint && hint.text.includes(imp.data_until),
+        `data_until=${imp.data_until}`)
+      ok('提示条涉及周 = 接口 weeks', !!hint && (imp.weeks || []).every(w => hint.text.includes(w)),
+        (imp.weeks || []).join('/'))
+      ok('待补跑状态与接口 pending 一致', !!hint && hint.pending === (imp.pending > 0),
+        `pending=${imp.pending} hint=${hint ? hint.pending : 'null'}`)
+      ok('提示条含刷新入口', !!hint && hint.hasRefresh)
+    }
+
     // ── 1. TOP 缺陷类 ──
     console.log('\n▶ TOP 缺陷类（显示 / 排序 / 下钻）')
     ok('看板 TOP 卡片挂载', await openDashboard(cdp, TARGET_WEEK))

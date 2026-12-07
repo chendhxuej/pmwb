@@ -53,6 +53,7 @@ from schemas.complaint import (
 from services.complaint import (
     actions as complaint_actions,
     classify as complaint_classify,
+    import_status as complaint_import_status,
     metrics as complaint_metrics,
     overall as complaint_overall,
     pipeline as complaint_pipeline,
@@ -90,8 +91,14 @@ def _ticket_where(q: dict) -> tuple:
         where.append("(content LIKE :kw OR ticket_no LIKE :kw)")
         params["kw"] = f"%{keyword}%"
     if l1:
-        where.append("category_l1 = :l1")
-        params["l1"] = l1
+        # 「未分类」是 overall.py 对 category_l1 空值的展示名，不是库内真实取值。
+        # 下钻 / 导出必须与展示同源，否则点分类占比里的「未分类」会拉到 0 单
+        # （2026-12-07 因 6 单待自动补跑而暴露；此前无空值单，断言侥幸通过）。
+        if l1 == "未分类":
+            where.append("(category_l1 IS NULL OR category_l1 = '')")
+        else:
+            where.append("category_l1 = :l1")
+            params["l1"] = l1
     if l2:
         where.append("category_l2 = :l2")
         params["l2"] = l2
@@ -850,6 +857,16 @@ def get_overall(db: Session = Depends(get_db)):
     **不接 week 参数**——避免同一屏出现两种汇总范围导致「数字对不上」。
     """
     return success(complaint_overall.collect(db))
+
+
+@router.get("/import-status")
+def get_import_status(db: Session = Depends(get_db)):
+    """最近一次导入摘要（唯一实现 services/complaint/import_status.py）。
+
+    只读 ``import_batch`` 推导净新增 / 日期范围 / 涉及周次 / 待自动补跑单数，
+    不参与任何统计口径，也不接 week——与 /overall 一样固定全表视角。
+    """
+    return success(complaint_import_status.collect(db))
 
 
 @router.get("/metrics")

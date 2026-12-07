@@ -28,6 +28,7 @@ from sqlalchemy.orm import Session
 
 from services.complaint.config import RETENTION_DAYS, TERMINAL_STATUSES
 from services.complaint.metrics import week_bounds
+from services.complaint import import_status
 
 # ── 整体视图规则常量（唯一源；调口径只改这里）──────────────────────
 MIN_EFFECTIVE_DAYS = 5        # 一周至少覆盖 5 个有数据的自然日，才算完整周
@@ -57,7 +58,8 @@ def collect(db: Session) -> Dict:
     if not total:
         return {"scope": {"total": 0, "weeks": 0}, "trend": [], "trend_summary": {},
                 "categories": [], "top_problems": [], "problem_coverage": {},
-                "closure": {}, "conclusions": []}
+                "closure": {}, "conclusions": [],
+                "import_status": import_status.collect(db)}
 
     created = [r["created_time"] for r in rows if r["created_time"]]
     first_dt, last_dt = min(created), max(created)
@@ -268,6 +270,9 @@ def collect(db: Session) -> Dict:
         "problem_coverage": problem_coverage,
         "closure": closure,
         "conclusions": conclusions,
+        # 最近一次导入摘要：随全貌一起返回，前端无需额外请求；旧后端缺字段时
+        # 只是不渲染提示条，不会 404 弹全局错误。唯一实现仍在 import_status.py。
+        "import_status": import_status.collect(db),
     }
 
 
