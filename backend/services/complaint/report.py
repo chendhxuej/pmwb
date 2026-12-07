@@ -24,7 +24,9 @@ ECHARTS_SRC = Path(r"D:\项目\个人工作台系统\frontend\node_modules\echar
 # 3 = 2026-11-11 报告开头新增「全周期投诉全貌」章（全表跨周期口径）。
 # 4 = 2026-11-12 重点根因簇单量改与下钻同源（信息不足单仍不计分布分母），
 #     表头/章节文案「累计 ≥5 单」按实际本周口径改为「本周 ≥5 单」。
-REPORT_VERSION = 4
+# 5 = 2026-12-07 全貌章趋势标题「16 周」写死改为 scope.weeks 动态值
+#     （补导 W48/W49/W50 后覆盖周数 16→19，标题必须与趋势图 X 轴一致）。
+REPORT_VERSION = 5
 
 _ECHARTS_INLINE: Dict[str, str] = {}
 
@@ -249,7 +251,7 @@ def _overall_block(ov: Optional[Dict]) -> Tuple[str, str]:
         '全貌数字与看板「整体投诉全貌」、/overall 接口同源。</div>',
         f'  <div class="note">{scope_note}</div>',
         f'  <div class="kpi">{kpi_html}</div>',
-        f'  <div class="sub-h">16 周投诉量趋势（虚线 = 完整周周均 {avg} 单）</div>',
+        f'  <div class="sub-h">{scope.get("weeks", 0)} 周投诉量趋势（虚线 = 完整周周均 {avg} 单）</div>',
         '  <div id="ovTrend" class="chart" style="height:280px"></div>',
         '  <div class="sub-h">异常波动周（仅完整周参与判定）</div>',
         '  <table><thead><tr><th>周次</th><th>类型</th><th>单量</th><th>偏离周均</th></tr></thead>'

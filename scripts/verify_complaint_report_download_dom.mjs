@@ -213,7 +213,7 @@ async function main() {
 
     const html = readFileSync(join(dlDir, file), 'utf-8')
     ok('下载件含「全周期投诉全貌」章', html.includes('全周期投诉全貌'))
-    ok('下载件含 16 周趋势图容器', html.includes('id="ovTrend"'))
+    ok('下载件含全貌趋势图容器', html.includes('id="ovTrend"'))
     const ver = /<meta name="pmwb-report-version" content="(\d+)"/.exec(html)
     ok('下载件模板版本 >= 3（含全周期全貌章）', !!ver && Number(ver[1]) >= 3,
       ver ? `v${ver[1]}` : 'missing')

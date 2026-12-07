@@ -124,12 +124,50 @@ async function apiJson(path, token) {
   return (await r.json()).data
 }
 
+// 回归必须在「数据充足的完整周」上跑：看板默认跟随库内最新周，进行中周
+// （2026-12-07 的 W50 仅 5 单）TOP 榜不足 6 项、族表本周全 0，展示/下钻
+// 断言会失去可验证对象而假红。周次从 /overall 动态取，禁写死快照值。
+async function selectWeek(cdp, week) {
+  for (let i = 0; i < 3; i++) {
+    const opened = await cdp.eval(`(() => {
+      const s = document.querySelector('.complaint-dashboard .el-select')
+      const t = s && (s.querySelector('.el-select__wrapper') || s)
+      if (!t) return false
+      t.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+      t.click()
+      return true
+    })()`).catch(() => false)
+    if (!opened) return false
+    await sleep(700)
+    const hit = await cdp.eval(`(() => {
+      const label = ${JSON.stringify(week)}.replace('-', ' 第') + ' 周'
+      const e = [...document.querySelectorAll('.el-select-dropdown__item')]
+        .find(x => x.textContent.trim() === label || x.textContent.includes(label))
+      if (!e) return false
+      e.click(); return true
+    })()`).catch(() => false)
+    if (!hit) {
+      const dbg = await cdp.eval(`[...document.querySelectorAll('.el-select-dropdown__item')]`
+        + `.map(e => e.textContent.trim()).slice(0, 12)`).catch(() => [])
+      console.log('  DEBUG 周下拉项:', JSON.stringify(dbg))
+    }
+    if (hit) {
+      await sleep(1800)
+      const title = await cdp.eval(`document.querySelector('.mp-top__title')?.textContent.trim() || ''`)
+        .catch(() => '')
+      if (title.includes(week)) return true
+    }
+  }
+  return false
+}
+
 // SPA 首次导航偶发落在旧执行上下文，waitFor 会空转；重试导航而不是放宽断言
-async function openDashboard(cdp) {
+async function openDashboard(cdp, week) {
   for (let i = 0; i < 3; i++) {
     await cdp.goto(`${BASE}/complaint-center/dashboard`)
     await sleep(1500)
-    if (await cdp.waitFor('.mp-top__item', 20000)) return true
+    if (!await cdp.waitFor('.mp-top__item', 20000)) continue
+    if (!week || await selectWeek(cdp, week)) return true
   }
   return false
 }
@@ -153,10 +191,14 @@ async function main() {
       body: JSON.stringify({ username: USER, password: PW }),
     })
     const token = (await loginResp.json()).data.token
+    const ov = await apiJson('/api/v1/complaint/overall', token)
+    const recent = (ov.scope?.recent_complete_weeks || []).filter(Boolean)
+    const TARGET_WEEK = process.env.PMWB_DASH_WEEK || recent[recent.length - 1] || ''
+    ok('动态基准周可取（最近完整周）', !!TARGET_WEEK, TARGET_WEEK)
 
     // ── 1. TOP 缺陷类 ──
     console.log('\n▶ TOP 缺陷类（显示 / 排序 / 下钻）')
-    ok('看板 TOP 卡片挂载', await openDashboard(cdp))
+    ok('看板 TOP 卡片挂载', await openDashboard(cdp, TARGET_WEEK))
     await sleep(2500)
     const top = await cdp.eval(`(() => {
       const title = document.querySelector('.mp-top__title')?.textContent.trim() || ''
@@ -188,7 +230,7 @@ async function main() {
 
     // ── 2. 已知问题表 ──
     console.log('\n▶ 已知问题（本周命中 = 下钻明细）')
-    await openDashboard(cdp)
+    await openDashboard(cdp, TARGET_WEEK)
     await sleep(2800)
     const rowInfo = await cdp.eval(`(() => {
       const h = [...document.querySelectorAll('.sub-h')].find(e => e.textContent.includes('已知问题（按本周命中单量）'))
@@ -226,7 +268,7 @@ async function main() {
 
     // ── 3. 问题族分析（本周下钻带周） ──
     console.log('\n▶ 问题族分析（本周 = 下钻带周）')
-    await openDashboard(cdp)
+    await openDashboard(cdp, TARGET_WEEK)
     await sleep(2800)
     const themeInfo = await cdp.eval(`(() => {
       const tr = document.querySelector('.theme-table .el-table__body-wrapper tbody tr')
@@ -266,7 +308,7 @@ async function main() {
 
     // ── 4. 重点根因簇：文案已按实际本周口径改正 ──
     console.log('\n▶ 重点根因簇（本周口径文案）')
-    await openDashboard(cdp)
+    await openDashboard(cdp, TARGET_WEEK)
     await sleep(2200)
     const bigHeads = await cdp.eval(`(() => {
       const h = [...document.querySelectorAll('.sub-h')].find(e => e.textContent.includes('重点根因簇'))

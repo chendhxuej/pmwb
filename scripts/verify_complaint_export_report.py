@@ -108,14 +108,19 @@ def main() -> int:
     # 动态基线：每次导入新工单后全表/本周总量都会变，断言一律按口径等式判定，
     # 禁写死快照值（2026-11-10 W46 日均 14.0 隔天假红、11-12 导入 57 单同理）。
     _, _, _ov = js("/api/v1/complaint/overall")
-    ALL_TOTAL = ((_ov.get("data") or {}).get("scope") or {}).get("total")
+    _scope = (_ov.get("data") or {}).get("scope") or {}
+    ALL_TOTAL = _scope.get("total")
+    SCOPE_WEEKS = _scope.get("weeks")
+    IP_WEEK = _scope.get("in_progress_week")
     _, _, _m45 = js("/api/v1/complaint/metrics", {"week": "2026-W45"})
     _, _, _m46 = js("/api/v1/complaint/metrics", {"week": "2026-W46"})
     W45_TOTAL = (_m45.get("data") or {}).get("total")
     W46_TOTAL = (_m46.get("data") or {}).get("total")
-    ok("动态基线可取（全表/W45/W46）",
-       all(isinstance(x, int) and x > 0 for x in (ALL_TOTAL, W45_TOTAL, W46_TOTAL)),
-       f"all={ALL_TOTAL} W45={W45_TOTAL} W46={W46_TOTAL}")
+    ok("动态基线可取（全表/覆盖周数/进行中周/W45/W46）",
+       all(isinstance(x, int) and x > 0
+           for x in (ALL_TOTAL, W45_TOTAL, W46_TOTAL, SCOPE_WEEKS)) and bool(IP_WEEK),
+       f"all={ALL_TOTAL} weeks={SCOPE_WEEKS} ip={IP_WEEK} "
+       f"W45={W45_TOTAL} W46={W46_TOTAL}")
 
     # ── 1. 列表口径（抽 _ticket_where 后无回归） ──
     print("\n▶ 工单列表口径")
@@ -163,7 +168,7 @@ def main() -> int:
     print("\n▶ 周报新鲜度")
     # 报告是静态快照：模板版本升级后旧文件不会自己变，
     # 先确保下载到的是当前模板产物（只在文件缺全貌章时才重生成，避免无谓写库）。
-    for _w in ("2026-W45", "2026-W46"):
+    for _w in [w for w in ("2026-W45", "2026-W46", IP_WEEK) if w]:
         _st, _, _b = get(f"/api/v1/complaint/reports/{_w}/download?ext=html")
         if _st != 200 or "全周期投诉全貌" not in _b.decode("utf-8", "replace"):
             _sp, _, _ = post("/api/v1/complaint/reports", {"week": _w, "with_pdf": False})
@@ -220,14 +225,15 @@ def main() -> int:
 
     for token in ["每日投诉量明细", "数据截至", "报告生成于", "pmwb-report-version", "上周同期"]:
         ok(f"报告含「{token}」", token in txt)
-    st2, _, body2 = get("/api/v1/complaint/reports/2026-W46/download?ext=html")
+    st2, _, body2 = get(f"/api/v1/complaint/reports/{IP_WEEK}/download?ext=html")
     txt2 = body2.decode("utf-8", errors="replace")
-    ok("W46 报告含「本周进行中」", "本周进行中" in txt2)
-    ok("W46 未到日期不画 0 柱（null 断柱）", "null" in txt2)
+    ok(f"{IP_WEEK} 进行中周报告可下载", st2 == 200, f"status={st2}")
+    ok(f"{IP_WEEK} 报告含「本周进行中」", "本周进行中" in txt2)
+    ok(f"{IP_WEEK} 未到日期不画 0 柱（null 断柱）", "null" in txt2)
 
     # ── 4b. 周报：全周期投诉全貌章节（2026-11-11 新增） ──
     print("\n▶ 周报：全周期投诉全貌章节")
-    for token in ["全周期投诉全貌", "16 周投诉量趋势", "异常波动周",
+    for token in ["全周期投诉全貌", f"{SCOPE_WEEKS} 周投诉量趋势", "异常波动周",
                   "问题分类占比与近 4 个完整周结构漂移", "高频问题（L2 闭集缺陷类",
                   "处理状态与闭环", "全貌关键结论", "已回复 ≠ 结单"]:
         ok(f"报告含「{token}」", token in txt)
@@ -238,9 +244,9 @@ def main() -> int:
     ok("全貌章在周维度六章之前",
        txt.find("全周期投诉全貌") < txt.find("一、本周概览与波动"))
     ok("全貌章标注两种口径不可加总", "不可互相加总或核对" in txt)
-    ok("16 周趋势图容器与初始化都在",
+    ok("全貌趋势图容器与初始化都在",
        'id="ovTrend"' in txt and "getElementById('ovTrend')" in txt)
-    ok("W46 报告同样含全貌章（全表口径与周次无关）", "全周期投诉全貌" in txt2)
+    ok(f"{IP_WEEK} 报告同样含全貌章（全表口径与周次无关）", "全周期投诉全貌" in txt2)
     _, _, ov = js("/api/v1/complaint/overall")
     o = ov.get("data") or {}
     ok("全貌总量 meta 与 /overall 一致",
@@ -269,19 +275,22 @@ def main() -> int:
 
     # ── 5. 进行中周口径（日均按已过天数 / 环比不可比） ──
     print("\n▶ 进行中周口径")
-    _, _, m46 = js("/api/v1/complaint/metrics", {"week": "2026-W46"})
-    m = m46.get("data") or {}
-    ok("W46 in_progress=True", m.get("in_progress") is True)
-    # 进行中周的已过天数随自然日推进（11-10 是 2 天、11-11 是 3 天…），
-    # 断言必须按口径等式动态判定，不能写死 2 / 14.0，否则隔天必然假红。
+    _, _, m_ip = js("/api/v1/complaint/metrics", {"week": IP_WEEK})
+    m = m_ip.get("data") or {}
+    ok(f"{IP_WEEK} in_progress=True", m.get("in_progress") is True)
+    # 进行中周随导入批次前移（11-12 是 W46、12-07 是 W50），周次与已过天数
+    # 都必须从 /overall 与 /metrics 动态取，写死任何快照值隔批次必然假红。
     elapsed = m.get("elapsed_days") or 0
-    ok("W46 elapsed_days 在 1..7 且未满整周", 1 <= elapsed < 7, str(elapsed))
-    ok("W46 日均 = 总量 / elapsed_days（不按 7 天摊薄）",
+    ok(f"{IP_WEEK} elapsed_days 在 1..7 且未满整周", 1 <= elapsed < 7, str(elapsed))
+    ok(f"{IP_WEEK} 日均 = 总量 / elapsed_days（不按 7 天摊薄）",
        elapsed > 0 and m.get("daily_avg") == round((m.get("total") or 0) / elapsed, 1),
        f"total={m.get('total')} elapsed={elapsed} avg={m.get('daily_avg')}")
-    ok("W46 进行中周环比不可比", m.get("wow_pct") is None, str(m.get("wow_pct")))
+    ok(f"{IP_WEEK} 进行中周环比不可比", m.get("wow_pct") is None, str(m.get("wow_pct")))
     _, _, m45 = js("/api/v1/complaint/metrics", {"week": "2026-W45"})
-    ok("W45 完整周日均 18.3 不受影响", (m45.get("data") or {}).get("daily_avg") == 18.3)
+    _m45d = m45.get("data") or {}
+    ok("W45 完整周日均 = 周总量 / 7",
+       _m45d.get("daily_avg") == round(W45_TOTAL / 7, 1),
+       f"total={W45_TOTAL} avg={_m45d.get('daily_avg')}")
 
     print(f"\n{'═' * 62}")
     print(f"结果：{PASS} 通过 / {FAIL} 失败")
