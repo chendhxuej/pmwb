@@ -255,9 +255,43 @@ def class_no(elements: Dict[str, str]) -> str:
     return "PP-" + hashlib.md5(raw.encode("utf-8")).hexdigest()[:8].upper()
 
 
+_FAILURE_RX = tuple((name, re.compile(pattern)) for name, pattern in P.FAILURE_SLOTS)
+
+
+def failure_slot(text: str) -> str:
+    """可观察失败 → 有限语义槽（v4.3）。只作归并键，原文片段仍留在 elements.failure 作证据。"""
+    s = (text or "").strip()
+    if not s:
+        return P.FAILURE_SLOT_FALLBACK
+    for name, rx in _FAILURE_RX:
+        if rx.search(s):
+            return name
+    return P.FAILURE_SLOT_FALLBACK
+
+
+def object_key(text: str) -> str:
+    """具体对象归并键：受控词表最长命中优先；未命中保留原词（不限制新业务、不臆造）。"""
+    s = (text or "").strip()
+    hits = [o for o in OBJECTS if o in s]
+    if hits:
+        return max(hits, key=len)
+    s = re.sub(r"^(客户|一线|用户|系统|集团|申请|办理|查询|核实|反馈|要求|提示|显示|无法|不能)+", "", s)
+    s = re.sub(r"(时提示该|的问题|的情况|问题)$", "", s)
+    return s[:6] or P.FAILURE_SLOT_FALLBACK
+
+
+def class_key(e: Dict[str, str]) -> str:
+    """v4.3 归并键 = 归一对象 × 失败语义槽。
+
+    action/trigger 是归口与触发线索，不反映「客户想解决什么」，退出键；
+    failure 原文片段天然唯一（实测 986/1678），改由语义槽承担，避免 1 单 1 类。
+    """
+    return "|".join((object_key(e.get("object", "")), failure_slot(e.get("failure", ""))))
+
+
 def same_problem(a: Dict[str, str], b: Dict[str, str]) -> bool:
-    """§3.1 四项全等（机器判据）：四要素归一后完全一致才允许归入。"""
-    return all(canonical(a.get(k, "")) == canonical(b.get(k, "")) for k in P.ELEMENT_KEYS)
+    """§3.1（v4.3）归并判据：归一对象 + 失败语义槽一致才允许归入。"""
+    return class_key(a) == class_key(b)
 
 
 def build_classes(point_results: List[Dict[str, Any]], *,
@@ -290,10 +324,10 @@ def build_classes(point_results: List[Dict[str, Any]], *,
             continue
         enriched.append((r, el))
 
-    # 四要素 canonical 拼接即归并键（与 same_problem 等价），用索引避免 O(n²) 全表比对；
-    # 全量 1486 单跑两遍（D4 可复现校验）时这点很关键。
+    # v4.3 归并键：归一对象 × 失败语义槽（与 same_problem 同源），索引避免 O(n²)。
+    # 四要素原文仍完整保留在 elements_json，只换键、不覆盖证据与展示文案。
     def _key(e: Dict[str, str]) -> str:
-        return "|".join(canonical(e.get(k, "")) for k in P.ELEMENT_KEYS)
+        return class_key(e)
 
     buckets: Dict[str, Dict[str, Any]] = {}
     existing_by_key = {_key(c["elements"]): c for c in existing}
