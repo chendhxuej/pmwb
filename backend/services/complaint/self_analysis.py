@@ -37,20 +37,37 @@ def _evidence(text_value: str, rx: re.Pattern) -> str:
     return ("…" if a else "") + s[a:b] + ("…" if b < len(s) else "")
 
 
+def _match(source: str, generic: bool):
+    """在指定文本内找规则；generic=False 只找具体故障规则。"""
+    for rule, patterns in _COMPILED:
+        if bool(rule.get("generic")) != generic:
+            continue
+        for rx in patterns:
+            if rx.search(source):
+                return rule, rx
+    return None, None
+
+
 def analyze(content: str, solution: str = "") -> Dict:
-    """单单语义识别。返回可写库的结构化结果。"""
+    """单单语义识别。返回可写库的结构化结果。
+
+    判定顺序（防泛化抢捕）：
+      1) 原文具体故障规则
+      2) 原文泛化兜底规则（真实咨询/核实诉求）
+      3) 处置链路具体规则（仅当原文无任何命中，且不取客套话）
+      4) 仍未命中 → RP99 低置信，不造数
+    """
     body = " ".join((content or "").split())
     extra = " ".join((solution or "").split())
 
-    for rule, patterns in _COMPILED:
-        for rx in patterns:
-            if rx.search(body):
-                return _result(rule, _evidence(body, rx))
-    # 原文没信号才看处置链路（多为「轮询分派」，通常无有效信息）
-    for rule, patterns in _COMPILED:
-        for rx in patterns:
-            if rx.search(extra):
-                return _result(rule, _evidence(extra, rx))
+    for generic in (False, True):
+        rule, rx = _match(body, generic)
+        if rule:
+            return _result(rule, _evidence(body, rx))
+
+    rule, rx = _match(extra, False)
+    if rule:
+        return _result(rule, _evidence(extra, rx))
 
     return {
         "real_problem_code": FALLBACK["code"],

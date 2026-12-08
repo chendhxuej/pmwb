@@ -11,7 +11,14 @@ logging.disable(logging.CRITICAL)
 
 from sqlalchemy import text
 
-from constants.complaint_real_problem import SELF_ANALYSIS_SOURCE, SELF_ANALYSIS_VERSION
+from constants.complaint_real_problem import (
+    FALLBACK,
+    INTENTS,
+    MECHANISMS,
+    REAL_PROBLEMS,
+    SELF_ANALYSIS_SOURCE,
+    SELF_ANALYSIS_VERSION,
+)
 from db.base import SessionLocal
 from routers.complaint import (
     _TICKET_EXPORT_COLS,
@@ -33,10 +40,42 @@ def main() -> int:
     results.append(check("识别来源 ai_direct", s["real_problem_source"] == SELF_ANALYSIS_SOURCE))
     results.append(check("无外部 LLM 标记", s["real_problem_version"] == SELF_ANALYSIS_VERSION))
 
+    # 反抢捕：客套话不得把具体故障抢成泛化咨询类
+    s2 = analyze("9家电子协议签名转单时提示无法电子签名，请核实处理", "已转交，请核实")
+    results.append(check("客套话不抢具体协议故障", s2["real_problem_code"] not in ("RP27", "RP28"), s2["real_problem"]))
+    s3 = analyze("宽带无法使用", "请核实，谢谢")
+    results.append(check("处置意见客套不兜底", s3["real_problem_code"] not in ("RP27", "RP28"), s3["real_problem"]))
+
+    # 受控字典一致性
+    rules = list(REAL_PROBLEMS) + [FALLBACK]
+    bad_enum = [r["code"] for r in rules
+                if r["intent"] not in INTENTS or r["mechanism"] not in MECHANISMS]
+    results.append(check("真实问题受控枚举一致", not bad_enum, str(bad_enum)))
+    results.append(check("真实问题编码唯一", len({r["code"] for r in rules}) == len(rules)))
+    generic = {r["code"] for r in rules if r.get("generic")}
+    results.append(check("泛化类已显式标记", {"RP25", "RP27", "RP28"} <= generic, str(sorted(generic))))
+
     with SessionLocal() as db:
         st = stats(db)
         results.append(check("近月 517 单已识别", st["analyzed"] >= 517, f"analyzed={st['analyzed']}"))
-        results.append(check("低置信单独标记不造数", st["low"] > 0, f"low={st['low']}"))
+        results.append(check("低置信单独标记不造数", 0 < st["low"] < st["analyzed"] * 0.12,
+                             f"low={st['low']}/{st['analyzed']}"))
+
+        dist = {d["real_problem_code"]: d["cnt"] for d in st["distribution"]}
+        generic_cnt = sum(dist.get(c, 0) for c in ("RP25", "RP27", "RP28"))
+        results.append(check("泛化类占比受控", generic_cnt < st["analyzed"] * 0.30,
+                             f"generic={generic_cnt}/{st['analyzed']}"))
+
+        rows = db.execute(text(
+            "SELECT real_problem_evidence, solution_history FROM pmwb_complaint_ticket "
+            "WHERE real_problem_source = :src AND real_problem_evidence IS NOT NULL"
+        ), {"src": SELF_ANALYSIS_SOURCE}).mappings().all()
+        sol_ev = sum(1 for r in rows
+                     if (r["real_problem_evidence"] or "").strip("…")
+                     and (r["real_problem_evidence"] or "").strip("…")
+                     in " ".join((r["solution_history"] or "").split()))
+        results.append(check("证据以工单原文为主", sol_ev < len(rows) * 0.15,
+                             f"solution_evidence={sol_ev}/{len(rows)}"))
         for key in ("real_problem", "rp_intent", "rp_source"):
             results.append(check(f"筛选白名单含 {key}", key in _TICKET_FILTER_KEYS))
         for col in ("real_problem_code", "real_problem", "real_problem_evidence", "real_problem_source"):
