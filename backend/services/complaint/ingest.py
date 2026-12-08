@@ -91,23 +91,34 @@ def archive_source(path: Path, week: str) -> Path:
 
 # ── 入库 ──────────────────────────────────────────────────────
 def _bg_llm_classify(weeks: Sequence[str]) -> None:
-    """后台线程：LLM 归类 + 派生重算 + 共性问题识别（独立会话，异常全吞记日志）。
+    """后台线程：AI 主体本地识别 → 外部 LLM 备用归类 → 派生重算 + 全链补跑。
 
+    LLM 只作备用补充 L1/L2，真实问题识别一律先由本地引擎完成；
     线程内 SessionLocal 延迟导入（避免测试环境误连真实库）。
     """
     import logging
 
     from db.base import SessionLocal
-    from services.complaint.known import mark as mark_known
+    from services.complaint.full_chain import finalize_after_import
     from services.complaint.llm_classify import run_llm_classify
-    from services.complaint.problems import after_import
     from services.complaint.rootcause import run_rootcause
     from services.complaint.rootcause_lib import auto_merge_similar, build_clusters
+    from services.complaint.self_analysis import run_self_analysis
 
     logger = logging.getLogger(__name__)
     try:
         with SessionLocal() as s:
-            res = run_llm_classify(s, force=False)
+            # 第一步：AI 主体本地语义识别（零外部 LLM），增量覆盖所有未识别单
+            sa = run_self_analysis(s, force=False, apply=True)
+            logger.info("导入后 AI 主体真实问题识别：%s 单（低置信 %s）",
+                        sa.get("applied"), sa.get("low"))
+            # 第二步：外部 LLM 仅作备用，补 L1/L2 字典归类；失败不阻断主链
+            try:
+                res = run_llm_classify(s, force=False)
+            except Exception:  # noqa: BLE001
+                logger.exception("备用 LLM 归类失败，真实问题识别结果保留")
+                res = {"updated": 0, "notice": "备用 LLM 不可用"}
+            logger.info("导入后备用 LLM 归类：%s", res)
             logger.info("导入后 LLM 归类完成：%s", res)
             ws = [w for w in weeks if w]
             refresh_derived(s, weeks=ws)
@@ -123,17 +134,16 @@ def _bg_llm_classify(weeks: Sequence[str]) -> None:
                                 mg.get("merged"))
             except Exception:  # noqa: BLE001
                 logger.exception("导入后根因归纳失败")
-            try:
-                after_import(s, weeks=ws)
-            except Exception:  # noqa: BLE001
-                logger.exception("导入后共性问题识别失败")
-            # 已知/新增判定（2026-11-04 核心 KPI）：必须在问题归因之后跑，
-            # 否则拿到的是上一轮的归属链，已知率会失真。
-            try:
-                kn = mark_known(s, weeks=ws or None)
-                logger.info("导入后已知/新增判定：%s", kn)
-            except Exception:  # noqa: BLE001
-                logger.exception("导入后已知/新增判定失败")
+            # 导入后全链补跑（唯一实现，与 CLI 主链共用，禁止另写第二份）：
+            # 问题点增量 → L2 闭集全量重建 → 台账扫描 → 已知/新增全量重判。
+            # 顺序不可换；每步失败只记日志不阻断（异常在 full_chain 内逐步捕获）。
+            chain = finalize_after_import(s, weeks=ws)
+            logger.info("导入后全链补跑 v%s：%s", chain.get("chain_version"),
+                        [f"{x['name']}={'OK' if x['ok'] else 'FAIL'}" for x in chain["steps"]])
+            if chain.get("errors"):
+                logger.warning("导入后全链补跑存在失败步骤：%s", chain["errors"])
+            if chain.get("skipped"):
+                logger.warning("导入后全链补跑已跳过：%s", chain["skipped"])
     except Exception:  # noqa: BLE001
         logger.exception("导入后 LLM 归类线程异常")
 

@@ -2064,6 +2064,19 @@ class PmwbComplaintTicket(Base):
     ai_confidence = Column(Float, comment="AI 归类置信度（0~1，LLM 主导分析输出；人工校正/规则为空）")
     ai_evidence = Column(Text, comment="AI 判断依据摘录（LLM 分析输出，可追溯）")
 
+    # ── AI 主体本地真实问题识别（2026-12-08；唯一写入点 self_analysis.py） ──
+    # 与 L1/L2 并列但独立：回答「客户真实诉求 + 哪一步断了」，零外部 LLM 调用。
+    real_problem_code = Column(String(16), comment="真实问题受控编码（constants/complaint_real_problem.py）")
+    real_problem = Column(String(64), comment="真实问题归一化名称")
+    real_problem_intent = Column(String(32), comment="诉求意图（INTENTS 闭集）")
+    real_problem_object = Column(String(32), comment="业务对象")
+    real_problem_mechanism = Column(String(32), comment="失败机制（MECHANISMS 闭集）")
+    real_problem_evidence = Column(Text, comment="原文命中证据片段（可追溯，不改写原文）")
+    real_problem_confidence = Column(Float, comment="识别置信度（0~1）")
+    real_problem_status = Column(String(8), comment="ok=已识别 / low=信息不足待自动补跑")
+    real_problem_source = Column(String(16), comment="识别来源：ai_direct=AI主体本地 / 空=未分析")
+    real_problem_version = Column(String(32), comment="识别口径版本")
+
     # ── 根因层（L1，2026-11-03 客诉根因深化；唯一写入点 rootcause.py） ──
     root_cause = Column(String(500), comment="一句话真实根因（含系统+环节+具体错误现象，质量门禁校验）")
     fault_stage = Column(String(32), comment="故障环节：受理/签约/开通/计费/数据同步/产品配置/交付/使用/账务")
@@ -2105,6 +2118,8 @@ class PmwbComplaintTicket(Base):
         Index("idx_ct_rc_status", "rc_status"),
         Index("idx_ct_pattern", "root_pattern"),
         Index("idx_ct_mechanism", "rc_mechanism"),
+        Index("idx_ct_real_problem", "real_problem_code"),
+        Index("idx_ct_rp_source", "real_problem_source"),
         {"comment": "客诉工单明细（压降分析数据底座）"},
     )
 

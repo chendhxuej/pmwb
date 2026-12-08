@@ -20,6 +20,12 @@
       <el-select v-model="filters.l2" placeholder="问题场景" clearable filterable style="width: 190px" @change="load">
         <el-option v-for="x in l2Options" :key="x" :label="x" :value="x" />
       </el-select>
+      <el-select v-model="filters.real_problem" placeholder="真实问题（AI主体）" clearable filterable style="width: 210px" @change="load">
+        <el-option v-for="x in rpOptions" :key="x.code" :label="x.name" :value="x.code" />
+      </el-select>
+      <el-select v-model="filters.rp_intent" placeholder="诉求意图" clearable style="width: 130px" @change="load">
+        <el-option v-for="x in rpIntents" :key="x" :label="x" :value="x" />
+      </el-select>
       <el-select v-model="filters.classify_by" placeholder="分类来源" clearable style="width: 130px" @change="load">
         <el-option label="AI 已归类" value="ai" />
         <el-option label="AI 待人工确认" value="ai_low" />
@@ -63,6 +69,26 @@
           <el-tag v-if="row.category_l1" size="small" type="info">{{ row.category_l1 }}</el-tag>
           <el-tag v-if="row.category_l2" size="small" style="margin-left: 4px">{{ row.category_l2 }}</el-tag>
           <span v-if="!row.category_l1 && !row.category_l2" class="unclassified">未分类</span>
+        </template>
+      </el-table-column>
+      <el-table-column label="真实问题（AI 主体直接识别）" min-width="220">
+        <template #default="{ row }">
+          <div v-if="row.real_problem_source === 'ai_direct'" class="rp-cell">
+            <el-tag size="small" :type="row.real_problem_status === 'low' ? 'warning' : 'success'">
+              {{ row.real_problem || '—' }}
+            </el-tag>
+            <div class="rp-meta">
+              {{ row.real_problem_intent || '—' }} · {{ row.real_problem_mechanism || '—' }}
+              <span v-if="row.real_problem_confidence !== null && row.real_problem_confidence !== undefined">
+                · {{ Number(row.real_problem_confidence).toFixed(2) }}
+              </span>
+            </div>
+            <div v-if="row.real_problem_evidence" class="rp-evidence" :title="row.real_problem_evidence">
+              {{ row.real_problem_evidence }}
+            </div>
+            <div v-else-if="row.real_problem_status === 'low'" class="rp-evidence">原文信息不足，待自动补跑</div>
+          </div>
+          <span v-else class="unclassified">未分析</span>
         </template>
       </el-table-column>
       <el-table-column label="根因分析（真实问题描述）" min-width="280">
@@ -269,7 +295,14 @@ const route = useRoute()
 const loading = ref(false)
 const rows = ref([])
 const pager = reactive({ page: 1, pageSize: 20, total: 0 })
-const filters = reactive({ week: '', l1: '', l2: '', classify_by: '', rc_status: '', is_batch: null, keyword: '', module_problem_id: '', known_problem_no: '', status: '', unclassified: '' })
+const filters = reactive({
+  week: '', l1: '', l2: '', classify_by: '', rc_status: '', is_batch: null, keyword: '',
+  module_problem_id: '', known_problem_no: '', status: '', unclassified: '',
+  real_problem: '', rp_intent: '', rp_source: '',
+})
+const rpOptions = ref([])
+const rpIntents = ref([])
+const rpCoverage = ref(null)
 
 const metricsWeek = ref('')
 const categories = ref([])
@@ -291,9 +324,12 @@ const rcForm = reactive({
   fault_type: '', own_party: '', fix_mode: '',
 })
 
-const subTitle = computed(() =>
-  `共 ${pager.total} 条｜口径唯一来源：pmwb_complaint_category 字典表｜人工校正不被自动重跑覆盖`
-)
+const subTitle = computed(() => {
+  const cov = rpCoverage.value
+    ? `｜AI主体真实问题 ${rpCoverage.value.analyzed}/${rpCoverage.value.total} 单（${rpCoverage.value.version}）`
+    : ''
+  return `共 ${pager.total} 条｜口径唯一来源：pmwb_complaint_category 字典表｜人工校正不被自动重跑覆盖${cov}`
+})
 
 const l1Options = computed(() =>
   categories.value.filter(c => c.level === 1 && c.enabled).map(c => c.name)
@@ -326,6 +362,9 @@ function activeFilters() {
     // 整体视图下钻键：与后端 _ticket_where 对齐，列表 / 导出 / 「在台账中打开」共用
     status: filters.status || undefined,
     unclassified: filters.unclassified || undefined,
+    real_problem: filters.real_problem || undefined,
+    rp_intent: filters.rp_intent || undefined,
+    rp_source: filters.rp_source || undefined,
     unclosed: filters.unclosed ?? undefined,
     retention: filters.retention ?? undefined,
     rootcause_no: filters.rootcause_no || undefined,
@@ -377,14 +416,20 @@ function exportOne(row) {
 
 async function loadMeta() {
   try {
-    const [cats, metrics, rcmeta] = await Promise.all([
+    const [cats, metrics, rcmeta, rp] = await Promise.all([
       complaintApi.listCategories(),
       complaintApi.getMetrics().catch(() => ({})),
       complaintApi.rootcauseMeta().catch(() => null),
+      complaintApi.selfAnalysisOptions().catch(() => null),
     ])
     categories.value = cats
     metricsWeek.value = metrics.week || ''
     if (rcmeta && rcmeta.fault_stages) rcMeta.value = rcmeta
+    if (rp) {
+      rpOptions.value = rp.problems || []
+      rpIntents.value = rp.intents || []
+      rpCoverage.value = rp.stats || null
+    }
   } catch (e) { /* request 已提示 */ }
 }
 
@@ -513,6 +558,23 @@ onMounted(async () => {
 .rc-no {
   font-size: 12px;
   font-weight: 600;
+}
+.rp-cell {
+  line-height: 1.5;
+}
+.rp-meta {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  margin-top: 2px;
+}
+.rp-evidence {
+  font-size: 11px;
+  color: var(--text-secondary);
+  margin-top: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 210px;
 }
 </style>
 

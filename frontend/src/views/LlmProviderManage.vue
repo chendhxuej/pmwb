@@ -2,7 +2,7 @@
   <div class="llm-manage-page">
     <PageHeader
       title="大模型管理"
-      subtitle="多模型提供方配置与自动 fallback"
+      subtitle="备用能力：多模型配置与自动 fallback（客诉真实问题识别已由 AI 主体本地完成）"
     >
       <template #actions>
         <el-button type="primary" :icon="Plus" @click="openCreate">新增模型</el-button>
@@ -13,7 +13,8 @@
     <el-alert type="info" :closable="false" show-icon class="hint">
       <template #title>多模型管理</template>
       <div class="hint-body">
-        配置多个大模型提供方（Kimi / 腾讯混元 / TokenHub / DeepSeek / OpenAI 兼容等），AI总结生成时按「主用→优先级」自动 fallback；
+        当前定位：<strong>备用能力</strong>。投诉工单真实问题识别优先由 AI 主体本地语义引擎完成，零外部模型调用；
+        大模型仅作备用，用于补充分类/文案生成。配置多个提供方（Kimi / 腾讯混元 / TokenHub / DeepSeek / OpenAI 兼容等）按「主用→优先级」自动 fallback；
         全部不可用时降级为规则模板并在报告页提示。API Key 仅本机存储、界面脱敏。
       </div>
     </el-alert>

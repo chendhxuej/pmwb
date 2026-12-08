@@ -21,6 +21,10 @@ export const complaintApi = {
   listCategories() {
     return request.get('/complaint/categories')
   },
+  // AI 主体真实问题字典 + 落库覆盖统计（本地识别，零外部 LLM）
+  selfAnalysisOptions() {
+    return request.get('/complaint/self-analysis/options')
+  },
   toggleCategory(id, enabled) {
     return request.put(`/complaint/categories/${id}/enabled`, { enabled })
   },

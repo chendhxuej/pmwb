@@ -23,6 +23,7 @@ from sqlalchemy.orm import Session
 from core.response import success
 from db.base import get_db
 from constants import complaint_rootcause as RC
+from constants.complaint_real_problem import INTENTS, SELF_ANALYSIS_SOURCE, SELF_ANALYSIS_VERSION, rule_options
 from services.mail_dispatch import dispatch_email
 from schemas.complaint import (
     ActionCreateIn,
@@ -58,6 +59,7 @@ from services.complaint import (
     overall as complaint_overall,
     pipeline as complaint_pipeline,
     problems as complaint_problems,
+    self_analysis as complaint_self_analysis,
 )
 from services.complaint import problem_pipeline
 from services.complaint.ingest import ingest_file
@@ -84,6 +86,9 @@ def _ticket_where(q: dict) -> tuple:
     rootcause_no, module_problem_id = q.get("rootcause_no"), q.get("module_problem_id")
     known_flag, rc_status, rc_max_tickets = q.get("known_flag"), q.get("rc_status"), q.get("rc_max_tickets")
     status, unclassified = q.get("status"), q.get("unclassified")
+    real_problem, rp_intent, rp_source = (
+        q.get("real_problem"), q.get("rp_intent"), q.get("rp_source")
+    )
     if week:
         where.append("week = :week")
         params["week"] = week
@@ -102,6 +107,20 @@ def _ticket_where(q: dict) -> tuple:
     if l2:
         where.append("category_l2 = :l2")
         params["l2"] = l2
+    if real_problem:
+        # AI 主体真实问题：code 与名称都是受控值，页面下拉传 code，
+        # 下钻链接可能传名称；两者同源，避免页面看到 N 单下钻 0 单。
+        if real_problem.startswith("RP"):
+            where.append("real_problem_code = :rp")
+        else:
+            where.append("real_problem = :rp")
+        params["rp"] = real_problem
+    if rp_intent:
+        where.append("real_problem_intent = :rpi")
+        params["rpi"] = rp_intent
+    if rp_source:
+        where.append("real_problem_source = :rps")
+        params["rps"] = rp_source
     if is_batch is not None:
         where.append("is_batch = :ib")
         params["ib"] = is_batch
@@ -219,6 +238,9 @@ def list_tickets(
     rc_max_tickets: Optional[int] = Query(None, ge=1, description="只看簇累计单量 ≤N 的工单（1=一次性个案）"),
     status: Optional[str] = Query(None, description="处理状态精确下钻（整体视图闭环卡片）"),
     unclassified: Optional[int] = Query(None, ge=0, le=1, description="1=L2 闭集未归类工单"),
+    real_problem: Optional[str] = Query(None, description="AI 主体真实问题：受控编码 RPxx 或名称"),
+    rp_intent: Optional[str] = Query(None, description="诉求意图（INTENTS 闭集）"),
+    rp_source: Optional[str] = Query(None, description="识别来源：ai_direct"),
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=200),
 ):
@@ -232,6 +254,7 @@ def list_tickets(
         "module_problem_id": module_problem_id, "known_flag": known_flag,
         "rc_status": rc_status, "rc_max_tickets": rc_max_tickets,
         "status": status, "unclassified": unclassified,
+        "real_problem": real_problem, "rp_intent": rp_intent, "rp_source": rp_source,
     })
     total = db.execute(text(
         f"SELECT COUNT(*) FROM pmwb_complaint_ticket t WHERE {cond}"
@@ -241,25 +264,44 @@ def list_tickets(
                handler, handle_unit, dispatch_count, status, category_l1, category_l2,
                classify_by, cluster_key, is_batch, is_recur, problem_no, remark,
                ai_confidence, ai_evidence, content, solution_history,
+               real_problem_code, real_problem, real_problem_intent, real_problem_object,
+               real_problem_mechanism, real_problem_evidence, real_problem_confidence,
+               real_problem_status, real_problem_source, real_problem_version,
                root_cause, fault_stage, fault_system, fault_type, own_party, fix_mode,
                repro, rc_status, rc_confidence, rc_evidence, rc_gap, rootcause_no,
-               known_flag, known_problem_no,
-               (SELECT GROUP_CONCAT(CONCAT(tm.module_problem_id, '::', mp.name) SEPARATOR '|')
-                  FROM pmwb_complaint_ticket_module tm
-                  JOIN pmwb_complaint_module_problem mp
-                    ON mp.module_problem_id = tm.module_problem_id
-                 WHERE tm.ticket_no = t.ticket_no) AS module_problem_tags
+               known_flag, known_problem_no
         FROM pmwb_complaint_ticket t WHERE {cond}
         ORDER BY created_time DESC
         LIMIT :limit OFFSET :offset
     """), {**params, "limit": page_size, "offset": (page - 1) * page_size}).mappings().all()
+
+    # L2 模块标签：一次批量查映射 + Python 组装，跨库兼容（禁 MySQL 专有
+    # GROUP_CONCAT(... SEPARATOR)，SQLite 测试库会直接报错）。
+    tags_by_no: Dict[str, list] = {}
+    if rows:
+        nos = [r["ticket_no"] for r in rows]
+        marks = ",".join(f":n{i}" for i in range(len(nos)))
+        tag_rows = db.execute(text(f"""
+            SELECT tm.ticket_no, tm.module_problem_id, mp.name
+              FROM pmwb_complaint_ticket_module tm
+              JOIN pmwb_complaint_module_problem mp
+                ON mp.module_problem_id = tm.module_problem_id
+             WHERE tm.ticket_no IN ({marks})
+        """), {f"n{i}": n for i, n in enumerate(nos)}).mappings().all()
+        for tr in tag_rows:
+            tags_by_no.setdefault(tr["ticket_no"], []).append(
+                f"{tr['module_problem_id']}::{tr['name'] or ''}")
 
     return success({
         "total": int(total),
         "page": page,
         "page_size": page_size,
         "items": [
-            {**dict(r), "content_preview": (r.get("content") or "")[:300]}
+            {
+                **dict(r),
+                "module_problem_tags": "|".join(tags_by_no.get(r["ticket_no"], [])),
+                "content_preview": (r.get("content") or "")[:300],
+            }
             for r in rows
         ],
     })
@@ -275,6 +317,13 @@ _TICKET_EXPORT_COLS = [
     ("category_l1", "一级性质", 14), ("category_l2", "二级场景", 22),
     ("classify_by", "归类来源", 14), ("ai_confidence", "AI置信度", 12),
     ("ai_evidence", "AI归类依据", 40),
+    ("real_problem_code", "真实问题编码", 14), ("real_problem", "真实问题", 30),
+    ("real_problem_intent", "诉求意图", 14), ("real_problem_object", "业务对象", 14),
+    ("real_problem_mechanism", "失败机制", 16),
+    ("real_problem_evidence", "真实问题依据", 46),
+    ("real_problem_confidence", "识别置信度", 12),
+    ("real_problem_status", "识别状态", 12),
+    ("real_problem_source", "识别来源", 14), ("real_problem_version", "识别口径版本", 18),
     ("root_cause", "AI分析总结(根因全文)", 60),
     ("rc_evidence", "根因依据", 40), ("rc_gap", "信息缺口", 30),
     ("fault_stage", "故障环节", 14), ("fault_system", "故障系统", 16),
@@ -291,7 +340,7 @@ _TICKET_FILTER_KEYS = (
     "week", "keyword", "l1", "l2", "is_batch", "classify_by", "handler", "problem_no",
     "is_recur", "unclosed", "retention", "city", "rootcause_no", "module_problem_id",
     "known_flag", "known_problem_no", "rc_status", "rc_max_tickets",
-    "status", "unclassified",
+    "status", "unclassified", "real_problem", "rp_intent", "rp_source",
 )
 _TICKET_INT_KEYS = {"is_batch", "is_recur", "unclosed", "retention", "known_flag",
                     "rc_max_tickets", "unclassified"}
@@ -737,6 +786,18 @@ def correct_ticket_rootcause(ticket_id: int, body: TicketRootcauseIn,
     if not res.get("ok"):
         raise HTTPException(status_code=400, detail=res.get("message") or "保存失败")
     return success(res)
+
+
+@router.get("/self-analysis/options")
+def self_analysis_options(db: Session = Depends(get_db)):
+    """AI 主体真实问题下拉字典 + 落库覆盖统计（供台账页查询，单一真相源）。"""
+    return success({
+        "problems": [{"code": code, "name": name} for name, code in rule_options()],
+        "intents": list(INTENTS),
+        "version": SELF_ANALYSIS_VERSION,
+        "source": SELF_ANALYSIS_SOURCE,
+        "stats": complaint_self_analysis.stats(db),
+    })
 
 
 @router.get("/categories")
