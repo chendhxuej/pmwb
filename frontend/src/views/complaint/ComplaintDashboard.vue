@@ -400,29 +400,68 @@
       <section class="card">
         <div class="card-header">
           <h3>四、工单压降分析指引</h3>
-          <span class="hint">同根因簇 ≥{{ batchMin }} 单 = 修一处可整批消掉</span>
+          <span class="hint">{{ guideMode === 'ai'
+            ? `同周同真实问题 ≥${batchMin} 单 → 修一处可整批消掉（AI 主体全量识别）`
+            : `同根因簇 ≥${batchMin} 单 = 修一处可整批消掉（旧口径）` }}</span>
+          <el-radio-group v-model="guideMode" size="small" class="ml-auto">
+            <el-radio-button :value="'ai'">AI 真实问题批量</el-radio-button>
+            <el-radio-button :value="'rootcause'">根因簇（旧）</el-radio-button>
+          </el-radio-group>
         </div>
         <div class="card-body">
           <div class="pm-stat-grid pm-stat-grid--4">
             <div class="pm-stat">
               <div class="pm-stat__top"><span class="pm-stat__label">可整批压降单量</span></div>
-              <div class="pm-stat__val is-danger">{{ winCnt }}<span class="pm-stat__unit">单</span></div>
+              <div class="pm-stat__val is-danger">{{ guideWinCnt }}<span class="pm-stat__unit">单</span></div>
             </div>
             <div class="pm-stat">
-              <div class="pm-stat__top"><span class="pm-stat__label">占已分析单量</span></div>
-              <div class="pm-stat__val">{{ winPct }}<span class="pm-stat__unit">%</span></div>
+              <div class="pm-stat__top"><span class="pm-stat__label">{{ guideMode === 'ai' ? '占本周' : '占已分析单量' }}</span></div>
+              <div class="pm-stat__val">{{ guideWinPct }}<span class="pm-stat__unit">%</span></div>
             </div>
             <div class="pm-stat">
-              <div class="pm-stat__top"><span class="pm-stat__label">可修复根因簇</span></div>
-              <div class="pm-stat__val">{{ (rc.batch || []).length }}<span class="pm-stat__unit">簇</span></div>
+              <div class="pm-stat__top"><span class="pm-stat__label">{{ guideMode === 'ai' ? '可整改批量点' : '可修复根因簇' }}</span></div>
+              <div class="pm-stat__val">{{ guideBatchCnt }}<span class="pm-stat__unit">{{ guideMode === 'ai' ? '个' : '簇' }}</span></div>
             </div>
             <div class="pm-stat">
-              <div class="pm-stat__top"><span class="pm-stat__label">可批量修复/改造单量</span></div>
-              <div class="pm-stat__val">{{ rc.quick_win_cnt ?? 0 }}<span class="pm-stat__unit">单</span></div>
+              <div class="pm-stat__top"><span class="pm-stat__label">{{ guideMode === 'ai' ? '跨模块问题' : '可批量修复/改造单量' }}</span></div>
+              <div class="pm-stat__val">{{ guideFourth }}<span class="pm-stat__unit">{{ guideMode === 'ai' ? '个' : '单' }}</span></div>
             </div>
           </div>
 
-          <el-table :data="rc.batch || []" size="small" empty-text="本周无可整批压降的问题">
+          <!-- 主口径：AI 真实问题批量（与上方批量卡同源；展示=排序=下钻同源） -->
+          <el-table v-if="guideMode === 'ai'" :data="batchData.items || []" size="small"
+                    empty-text="本周无满足阈值的具体批量投诉问题">
+            <el-table-column label="真实问题（改这里即可整批消掉）" min-width="250" show-overflow-tooltip>
+              <template #default="{ row }"><b>{{ row.real_problem }}</b></template>
+            </el-table-column>
+            <el-table-column label="主模块" min-width="170" show-overflow-tooltip>
+              <template #default="{ row }">{{ row.top_module || '—' }}</template>
+            </el-table-column>
+            <el-table-column label="地市" width="76" align="center">
+              <template #default="{ row }">{{ row.city_cnt }}</template>
+            </el-table-column>
+            <el-table-column label="覆盖单量" width="90" align="center">
+              <template #default="{ row }"><b class="num-red">{{ row.cnt }}</b></template>
+            </el-table-column>
+            <el-table-column label="台账" width="82" align="center">
+              <template #default="{ row }">
+                <el-tag v-if="row.in_ledger" type="success" size="small" effect="plain">已入账</el-tag>
+                <span v-else>—</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="建议动作" min-width="240" show-overflow-tooltip>
+              <template #default="{ row }">{{ row.fix_action || '—' }}</template>
+            </el-table-column>
+            <el-table-column label="操作" width="80" align="center">
+              <template #default="{ row }">
+                <el-button size="small" text type="primary" @click="drillBatch(row)">下钻</el-button>
+              </template>
+            </el-table-column>
+          </el-table>
+
+          <!-- 次级口径：旧根因簇批量（近月根因覆盖不足，默认空；保留供对照） -->
+          <el-table v-else :data="rc.batch || []" size="small"
+                    empty-text="本周无可整批压降的问题（旧根因簇口径本期覆盖不足）">
             <el-table-column label="根因（改这里即可整批消掉）" min-width="300" show-overflow-tooltip>
               <template #default="{ row }"><b>{{ row.title }}</b></template>
             </el-table-column>
@@ -441,6 +480,11 @@
               </template>
             </el-table-column>
           </el-table>
+          <div v-if="guideMode === 'rootcause'" class="note" style="margin-top:8px">
+            旧口径说明：本周仅 {{ rc.covered || 0 }} 单有根因，根因簇批量为空属正常；
+            可整改批量点请切回「AI 真实问题批量」（{{ batchData.summary?.batch_cnt ?? 0 }} 个 /
+            {{ batchData.summary?.ticket_cnt ?? 0 }} 单）。
+          </div>
         </div>
       </section>
 
@@ -528,6 +572,8 @@ async function loadMp(week) {
 // AI 真实问题批量投诉（与主要投诉点同源周，互不替代）
 const batchData = ref({ summary: {}, items: [] })
 const seeding = ref(false)
+// 压降指引主口径：默认 AI 真实问题批量；可切回旧根因簇口径对照（次级视图）
+const guideMode = ref('ai')
 const batchCrossCnt = computed(() =>
   ((batchData.value.items || []).filter(x => (x.module_cnt || 0) > 1)).length)
 async function loadBatch(week) {
@@ -684,6 +730,15 @@ const winPct = computed(() => {
   const covered = rc.value.covered || 0
   return covered ? Math.round((winCnt.value / covered) * 1000) / 10 : 0
 })
+// 压降指引四格：主口径取 AI 批量 summary（与批量卡同源），次级口径保留旧根因簇计算
+const guideWinCnt = computed(() => guideMode.value === 'ai'
+  ? (batchData.value.summary?.ticket_cnt ?? 0) : winCnt.value)
+const guideWinPct = computed(() => guideMode.value === 'ai'
+  ? (batchData.value.summary?.share ?? 0) : winPct.value)
+const guideBatchCnt = computed(() => guideMode.value === 'ai'
+  ? (batchData.value.summary?.batch_cnt ?? 0) : (rc.value.batch || []).length)
+const guideFourth = computed(() => guideMode.value === 'ai'
+  ? batchCrossCnt.value : (rc.value.quick_win_cnt ?? 0))
 
 function weekLabel(w) {
   return w ? w.replace('-', ' 第') + ' 周' : ''
@@ -727,6 +782,14 @@ async function loadAll() {
 function onWeekChange(w) {
   selectedWeek.value = w
   loadAll()
+}
+
+// 压降指引（AI 批量主口径）下钻：与批量卡同源，按 week + real_problem_code
+function drillBatch(row) {
+  const week = batchData.value.summary?.week || metrics.value.week
+  // TicketDrillDrawer 会自动在标题后追加「（共 N 单）」，此处不重复拼
+  drill({ week, real_problem: row.real_problem_code },
+    `压降指引·${row.real_problem}`)
 }
 
 function drillRootcause(row, extra = {}) {

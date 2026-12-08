@@ -28,7 +28,7 @@ ECHARTS_SRC = Path(r"D:\项目\个人工作台系统\frontend\node_modules\echar
 #     （补导 W48/W49/W50 后覆盖周数 16→19，标题必须与趋势图 X 轴一致）。
 # 6 = 2026-12-07 趋势 X 轴周次补两行日期（W48 / 11/23）+ 悬浮完整区间，
 #     异常/不完整周带日期，并标注「整周无导入数据」的覆盖缺口（只说明、不补 0）。
-REPORT_VERSION = 6
+REPORT_VERSION = 7
 
 _ECHARTS_INLINE: Dict[str, str] = {}
 
@@ -70,13 +70,8 @@ _L1_MEANING = {
     "操作咨询": "客户不熟悉操作，指引或代办即可化解",
 }
 
-_FIX_ACTION = {
-    "批量修复": "出数据修复脚本，一次性回溯存量错误数据",
-    "系统改造": "提需求排期改造（评估版本窗口）",
-    "规则调整": "调整校验规则/配置口径，无需改代码",
-    "逐单处理": "无法批量，只能逐单兜底（不产生压降空间）",
-    "解释指引": "完善指引话术，压降重复咨询",
-}
+# 压降指引「建议动作」已迁至 constants.complaint_real_problem.MECHANISM_FIX（按失败机制闭集），
+# 由 batch_real_problem 注入到每个 item 的 fix_action；此处不再保留旧 fix_mode 映射（避免两份口径）。
 
 _REPORT_STYLE = """
   *{margin:0;padding:0;box-sizing:border-box}
@@ -317,7 +312,9 @@ def _overall_block(ov: Optional[Dict]) -> Tuple[str, str]:
 
 
 def render_html(m: Dict, problems: Optional[List[Dict]] = None,
-                overall: Optional[Dict] = None) -> str:
+                overall: Optional[Dict] = None,
+                rp_batch: Optional[List[Dict]] = None,
+                rp_summary: Optional[Dict] = None) -> str:
     """渲染周分析报告（全周期全貌 1 章 + 本周分析 6 章）。
 
     叙事主线（老大定的核心诉求）：
@@ -485,20 +482,25 @@ def render_html(m: Dict, problems: Optional[List[Dict]] = None,
     ]) if rc.get("clusters") else (
         '<tr><td colspan="7" style="color:#98a6ba;text-align:center">本周尚无根因数据</td></tr>')
 
-    # ── 四、压降指引 ──
-    batch = rc.get("batch") or []
+    # ── 四、压降指引（2026-12-08 改 AI 真实问题批量口径）──
+    # 旧根因簇口径近月覆盖不足（W49 仅 4 单有根因）恒空，与看板 AI 批量卡割裂；
+    # 周报与看板同源，统一取 batch_real_problem.batch_real_problems（pipeline 注入）。
+    batch = rp_batch or []
+    sm = rp_summary or {}
     win_cnt = sum(int(x.get("cnt") or 0) for x in batch)
-    win_pct = round(win_cnt / int(rc.get("covered") or 1) * 100, 1) if rc.get("covered") else 0.0
+    win_pct = sm.get("share", 0.0)
+    batch_cnt = sm.get("batch_cnt", len(batch))
+    cross_cnt = sum(1 for x in batch if int(x.get("module_cnt") or 0) > 1)
     guide_rows = _rows(batch, [
-        ("根因（改这里即可整批消掉）", lambda x: f'<b>{x["title"]}</b>'),
-        ("系统", lambda x: x.get("fault_system") or "—"),
-        ("责任方", lambda x: x.get("own_party") or "—"),
+        ("真实问题（改这里即可整批消掉）", lambda x: f'<b>{x["real_problem"]}</b>'),
+        ("主模块", lambda x: x.get("top_module") or "—"),
+        ("地市", lambda x: str(x.get("city_cnt") or 0)),
         ("覆盖单量", lambda x: f'<b style="color:#c0392b">{x["cnt"]}</b>'),
-        ("处置方式", lambda x: x.get("fix_mode") or "—"),
-        ("建议动作", lambda x: _FIX_ACTION.get(x.get("fix_mode") or "", "逐单核实后再定")),
+        ("台账", lambda x: "已入账" if x.get("in_ledger") else "—"),
+        ("建议动作", lambda x: x.get("fix_action") or "—"),
     ]) if batch else (
         f'<tr><td colspan="6" style="color:#98a6ba;text-align:center">'
-        f'本周未出现同根因簇 ≥{C.RC_BATCH_WEEK_MIN} 单的批量问题，没有可整批压降的空间</td></tr>')
+        f'本周未出现同真实问题 ≥{C.RC_BATCH_WEEK_MIN} 单的批量投诉，没有可整批压降的空间</td></tr>')
 
     # ── 五、措施跟踪与验证 ──
     action_rows = _rows(m["actions"], [
@@ -541,8 +543,9 @@ def render_html(m: Dict, problems: Optional[List[Dict]] = None,
             "**确认入账是本周最该做的一件事**。")
     if batch:
         concl_items.append(
-            f"可整批压降空间：<b>{len(batch)}</b> 个根因簇、<b>{win_cnt}</b> 单"
-            f"（占已分析单量的 {win_pct}%），修掉这些簇是压降主力。")
+            f"可整批压降空间：<b>{batch_cnt}</b> 个真实问题批量点、<b>{win_cnt}</b> 单"
+            f"（占本周 AI 识别工单的 {win_pct}%），其中 <b>{cross_cnt}</b> 个跨多模块；"
+            "按「建议动作」逐条落成措施即可整批消掉。")
     if rc.get("insufficient"):
         concl_items.append(
             f"另有 {rc['insufficient']} 单工单信息不足（AI 已尽力，缺关键报错/处理意见），"
@@ -639,14 +642,15 @@ def render_html(m: Dict, problems: Optional[List[Dict]] = None,
     <h2>四、工单压降分析指引</h2>
     <div class="kpi" style="grid-template-columns:repeat(4,1fr)">
       <div class="item"><div class="num" style="color:#c0392b">{win_cnt}</div><div class="lbl">可整批压降单量</div></div>
-      <div class="item"><div class="num">{win_pct}%</div><div class="lbl">占已分析单量</div></div>
-      <div class="item"><div class="num">{len(batch)}</div><div class="lbl">可修复根因簇</div></div>
-      <div class="item"><div class="num">{rc.get('quick_win_cnt', 0)}</div><div class="lbl">可批量修复/改造单量</div></div>
+      <div class="item"><div class="num">{win_pct}%</div><div class="lbl">占本周</div></div>
+      <div class="item"><div class="num">{batch_cnt}</div><div class="lbl">可整改批量点</div></div>
+      <div class="item"><div class="num">{cross_cnt}</div><div class="lbl">跨模块问题</div></div>
     </div>
-    <div class="note">逻辑：同根因簇 ≥{C.RC_BATCH_WEEK_MIN} 单 → 修一处可整批消掉，是压降主战场；
-      处置方式为「逐单处理」的簇不产生压降空间，只做兜底。
-      按覆盖单量降序排，逐条落成措施即可（措施挂问题、绑簇、自动验证）。</div>
-    <table><thead><tr><th>根因（改这里即可整批消掉）</th><th>系统</th><th>责任方</th><th>覆盖单量</th><th>处置方式</th><th>建议动作</th></tr></thead>
+    <div class="note">口径：同 ISO 周 × 同真实问题（客户诉求 × 失败机制）≥{C.RC_BATCH_WEEK_MIN} 单判为批量投诉问题，
+      是压降主战场；RP99 信息不足与泛化报错/咨询类不进榜（另计，防凑数）。
+      按覆盖单量降序排，AI 主体全量识别、零外部 LLM；「建议动作」按失败机制闭集给标准化整改方向，
+      逐条落成措施即可（措施挂问题台账、自动验证）。</div>
+    <table><thead><tr><th>真实问题（改这里即可整批消掉）</th><th>主模块</th><th>地市</th><th>覆盖单量</th><th>台账</th><th>建议动作</th></tr></thead>
     <tbody>{guide_rows}</tbody></table>
   </div>
 
@@ -719,7 +723,9 @@ echarts.init(document.getElementById('trend')).setOption({{
 
 def write_report(m: Dict, out_dir: Optional[Path] = None,
                  problems: Optional[List[Dict]] = None,
-                 overall: Optional[Dict] = None) -> Path:
+                 overall: Optional[Dict] = None,
+                 rp_batch: Optional[List[Dict]] = None,
+                 rp_summary: Optional[Dict] = None) -> Path:
     """写出 HTML 与图表资源，返回 HTML 路径。"""
     out_dir = Path(out_dir or C.REPORT_DIR)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -730,5 +736,5 @@ def write_report(m: Dict, out_dir: Optional[Path] = None,
         shutil.copy2(ECHARTS_SRC, target_js)
 
     html_path = out_dir / f"客诉周报_{m['week']}.html"
-    html_path.write_text(render_html(m, problems, overall), encoding="utf-8")
+    html_path.write_text(render_html(m, problems, overall, rp_batch, rp_summary), encoding="utf-8")
     return html_path

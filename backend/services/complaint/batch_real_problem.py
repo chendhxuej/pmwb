@@ -17,7 +17,7 @@ from typing import Any, Dict, List, Optional
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from constants.complaint_real_problem import REAL_PROBLEMS
+from constants.complaint_real_problem import MECHANISM_FIX, REAL_PROBLEMS, RULE_BY_CODE
 from services.complaint import config as C
 from services.complaint.metrics import latest_week
 
@@ -91,10 +91,15 @@ def batch_real_problems(db: Session, week: str = "", min_cnt: Optional[int] = No
         ledger_rows.sort(key=lambda x: x.get("first_week") or "", reverse=True)
         ledger_rows.sort(key=lambda x: _order.get(x.get("status"), 9))
 
+        rule = RULE_BY_CODE.get(code) or {}
+        mechanism = rule.get("mechanism") or "待明确"
         out.append({
             "week": week,
             "real_problem_code": code,
             "real_problem": r["real_problem"],
+            "intent": rule.get("intent") or "其他待明确",
+            "mechanism": mechanism,
+            "fix_action": MECHANISM_FIX.get(mechanism, MECHANISM_FIX["待明确"]),
             "cnt": int(r["cnt"] or 0),
             "city_cnt": int(r["city_cnt"] or 0),
             "day_cnt": int(r["day_cnt"] or 0),

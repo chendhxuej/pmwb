@@ -11,7 +11,9 @@ logging.disable(logging.CRITICAL)
 
 from sqlalchemy import text
 
-from constants.complaint_real_problem import REAL_PROBLEMS
+from constants.complaint_real_problem import (
+    INTENTS, MECHANISM_FIX, MECHANISMS, REAL_PROBLEMS, RULE_BY_CODE,
+)
 from db.base import SessionLocal
 from routers.complaint import _ticket_where
 from services.complaint.batch_real_problem import (
@@ -113,6 +115,26 @@ def main() -> int:
         # 受控字典与批量阈值唯一来源
         results.append(check("泛化标记来自字典",
                              GENERIC_CODES == {r["code"] for r in REAL_PROBLEMS if r.get("generic")}))
+
+        # 压降指引「建议动作」：机制闭集唯一真相源，且与字典/工单落库同源（2026-12-08）
+        results.append(check("MECHANISM_FIX 与机制闭集一一对应",
+                             set(MECHANISM_FIX) == set(MECHANISMS)))
+        results.append(check("批量项机制/意图均在闭集内",
+                             all(i["mechanism"] in MECHANISMS and i["intent"] in INTENTS
+                                 for i in items)))
+        results.append(check("整改动作来自机制映射且非空",
+                             all(i["fix_action"] and i["fix_action"] == MECHANISM_FIX.get(i["mechanism"])
+                                 for i in items)))
+        results.append(check("批量项机制与受控字典同源",
+                             all(i["mechanism"] ==
+                                 (RULE_BY_CODE.get(i["real_problem_code"]) or {}).get("mechanism")
+                                 for i in items)))
+        db_mech = dict(db.execute(text(
+            "SELECT DISTINCT real_problem_code, real_problem_mechanism "
+            "FROM pmwb_complaint_ticket WHERE week = :wk AND real_problem_source = 'ai_direct'"
+        ), {"wk": wk}).fetchall())
+        results.append(check("整改动作与工单落库机制同源",
+                             all(db_mech.get(i["real_problem_code"]) == i["mechanism"] for i in items)))
 
     ok = all(results)
     print(f"RESULT {'PASS' if ok else 'FAIL'} {sum(results)}/{len(results)}")

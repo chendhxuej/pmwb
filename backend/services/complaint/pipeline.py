@@ -104,7 +104,18 @@ def run(db: Session, file: Optional[str] = None, week: Optional[str] = None,
     except Exception as e:
         print(f"[WARN] 全貌聚合异常，周报将标注全貌暂缺: {e}")
         ov = None
-    html_path = report.write_report(m, problems=problem_rows, overall=ov)
+    # 周报第四章「压降指引」与看板 AI 批量卡同源（2026-12-08）：
+    # 旧根因簇口径近月覆盖不足（W49 仅 4 单有根因）恒空，改注入 batch_real_problem 结果。
+    # 失败降级空表，不阻断周报（与根因/台账/全貌同样降级）。
+    try:
+        from services.complaint.batch_real_problem import batch_real_problems, batch_summary
+        rp_batch = batch_real_problems(db, m["week"], min_cnt=C.RC_BATCH_WEEK_MIN, limit=1000)
+        rp_summary = batch_summary(db, m["week"], min_cnt=C.RC_BATCH_WEEK_MIN)
+    except Exception as e:  # noqa: BLE001
+        print(f"[WARN] AI 批量聚合异常，周报压降指引将为空表: {e}")
+        rp_batch, rp_summary = [], {}
+    html_path = report.write_report(m, problems=problem_rows, overall=ov,
+                                    rp_batch=rp_batch, rp_summary=rp_summary)
     print(f"报告已生成：{html_path}")
 
     pdf_path = html_path.with_suffix(".pdf")
