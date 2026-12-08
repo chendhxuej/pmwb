@@ -53,6 +53,7 @@ from schemas.complaint import (
 )
 from services.complaint import (
     actions as complaint_actions,
+    batch_real_problem as complaint_batch,
     classify as complaint_classify,
     import_status as complaint_import_status,
     metrics as complaint_metrics,
@@ -800,6 +801,22 @@ def self_analysis_options(db: Session = Depends(get_db)):
     })
 
 
+@router.get("/real-problem/batch")
+def real_problem_batch(
+    week: Optional[str] = Query(None, description="统计周；空=库内最新周"),
+    min_cnt: int = Query(3, ge=2, description="当周同真实问题最少单量"),
+    include_generic: bool = Query(False, description="是否把泛化报错/咨询类也算批量"),
+    db: Session = Depends(get_db),
+):
+    """AI 真实问题批量投诉（双轴交叉：模块×真实问题，默认排除泛化类）。"""
+    wk = (week or "").strip()
+    return success({
+        "summary": complaint_batch.batch_summary(db, wk, min_cnt=min_cnt),
+        "items": complaint_batch.batch_real_problems(
+            db, wk, min_cnt=min_cnt, include_generic=include_generic),
+    })
+
+
 @router.get("/categories")
 def list_categories(db: Session = Depends(get_db)):
     """两级分类字典（含停用项，供维护与校正下拉）。"""
@@ -1230,6 +1247,21 @@ def seed_from_module(
     try:
         return success(complaint_problems.seed_from_module_problem(
             db, dry_run=dry_run, only_defect=only_defect))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.post("/problems/seed-from-real-problem")
+def seed_from_real_problem(
+    db: Session = Depends(get_db),
+    week: Optional[str] = Query(None, description="统计周（默认库内最新周）"),
+    min_cnt: int = Query(3, ge=2, description="当周同真实问题最少单量"),
+    dry_run: bool = Query(True, description="默认仅预览不落库"),
+):
+    """AI 真实问题批量投诉一键生成候选台账（幂等；沿用 candidate→confirm 状态流）。"""
+    try:
+        return success(complaint_problems.seed_from_real_problem(
+            db, week=week, min_cnt=min_cnt, dry_run=dry_run))
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 

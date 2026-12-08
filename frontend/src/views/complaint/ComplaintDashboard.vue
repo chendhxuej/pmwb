@@ -96,6 +96,55 @@
       </div>
     </section>
 
+    <!-- AI 真实问题批量投诉（2026-12-08）：AI 识别结果此前只停在工单台账，
+         没进看板/台账/批量识别。这里按「同周同真实问题 ≥N 单」给出可整改的批量点，
+         并支持一键生成候选问题台账（沿用 candidate→confirm 状态流）。 -->
+    <section class="card rp-batch">
+      <div class="card-header">
+        <h3>批量投诉问题（AI 真实问题）</h3>
+        <span class="hint">同周同真实问题 ≥{{ batchMin }} 单；模块 × 真实问题双轴交叉；泛化报错/咨询不计入</span>
+        <el-button class="ml-auto" size="small" type="primary" plain :loading="seeding"
+                   @click="seedBatch">生成候选台账</el-button>
+      </div>
+      <div class="card-body">
+        <div class="pm-stat-grid pm-stat-grid--5">
+          <div class="pm-stat">
+            <div class="pm-stat__top"><span class="pm-stat__label">批量问题</span></div>
+            <div class="pm-stat__val is-accent">{{ batchData.summary?.batch_cnt ?? 0 }}<span class="pm-stat__unit">个</span></div>
+          </div>
+          <div class="pm-stat">
+            <div class="pm-stat__top"><span class="pm-stat__label">覆盖工单</span></div>
+            <div class="pm-stat__val">{{ batchData.summary?.ticket_cnt ?? 0 }}<span class="pm-stat__unit">单</span></div>
+          </div>
+          <div class="pm-stat">
+            <div class="pm-stat__top"><span class="pm-stat__label">占本周</span></div>
+            <div class="pm-stat__val">{{ batchData.summary?.share ?? 0 }}<span class="pm-stat__unit">%</span></div>
+          </div>
+          <div class="pm-stat">
+            <div class="pm-stat__top"><span class="pm-stat__label">跨模块问题</span></div>
+            <div class="pm-stat__val">{{ batchCrossCnt }}<span class="pm-stat__unit">个</span></div>
+          </div>
+          <div class="pm-stat">
+            <div class="pm-stat__top"><span class="pm-stat__label">泛化类（另计）</span></div>
+            <div class="pm-stat__val is-muted">{{ batchData.summary?.generic_cnt ?? 0 }}<span class="pm-stat__unit">个</span></div>
+          </div>
+        </div>
+        <div class="mp-top__title">{{ batchData.summary?.week || metrics.week || '所选周' }} TOP 批量点（点击下钻该周工单）</div>
+        <div v-if="batchData.items?.length" class="mp-top__list">
+          <div v-for="(c, i) in batchData.items" :key="c.real_problem_code" class="mp-top__item rp-batch__item"
+               @click="drill({ week: batchData.summary?.week, real_problem: c.real_problem_code }, '批量投诉·' + c.real_problem)">
+            <span class="mp-rank">{{ i + 1 }}</span>
+            <span class="mp-name" :title="c.real_problem">{{ c.real_problem }}</span>
+            <el-tag v-if="c.in_ledger" type="success" size="small" effect="plain">已入账</el-tag>
+            <span class="rp-batch__meta" :title="c.top_module">{{ c.top_module }}</span>
+            <span class="rp-batch__city">{{ c.city_cnt }} 地市</span>
+            <span class="mp-cnt">{{ c.cnt }} 单</span>
+          </div>
+        </div>
+        <el-empty v-else description="本周无满足阈值的具体批量投诉问题" :image-size="48" />
+      </div>
+    </section>
+
     <div v-if="metrics.week" v-loading="loading" class="dashboard-body">
       <!-- 一、本周概览与波动 -->
       <section class="card">
@@ -476,6 +525,37 @@ async function loadMp(week) {
     mpTop.value = ((c && c.items) || []).filter(x => (x.week_cnt || 0) > 0).slice(0, 6)
   } catch (e) { /* 不影响主指标 */ }
 }
+// AI 真实问题批量投诉（与主要投诉点同源周，互不替代）
+const batchData = ref({ summary: {}, items: [] })
+const seeding = ref(false)
+const batchCrossCnt = computed(() =>
+  ((batchData.value.items || []).filter(x => (x.module_cnt || 0) > 1)).length)
+async function loadBatch(week) {
+  try {
+    const r = await complaintApi.batchRealProblems({
+      week: week || undefined, min_cnt: batchMin,
+    })
+    batchData.value = r || { summary: {}, items: [] }
+  } catch (e) {
+    batchData.value = { summary: {}, items: [] }
+  }
+}
+async function seedBatch() {
+  seeding.value = true
+  try {
+    const r = await complaintApi.seedRealProblem({
+      week: batchData.value.summary?.week || undefined,
+      min_cnt: batchMin, dry_run: false,
+    })
+    ElMessage.success(`候选台账新增 ${r?.created?.length ?? 0} 条，刷新 ${r?.refreshed?.length ?? 0} 条`)
+    await loadBatch(batchData.value.summary?.week)
+  } catch (e) {
+    ElMessage.error('生成候选台账失败')
+  } finally {
+    seeding.value = false
+  }
+}
+
 const selectedWeek = ref('')
 const weekOptions = ref([])
 // 周报新鲜度（2026-11-10）：周报是静态快照，数据更新后须提示并自动重生成
@@ -632,7 +712,11 @@ async function loadAll() {
       loadReportStatus()
     }
     // 先定周再取 TOP：否则后端默认最新周，排序与页面选周错开（2026-11-10）
-    await loadMp(metrics.value.week || selectedWeek.value || undefined)
+    // 主要投诉点与 AI 批量榜同源周、并行取，各自 catch 不影响主指标
+    await Promise.all([
+      loadMp(metrics.value.week || selectedWeek.value || undefined),
+      loadBatch(metrics.value.week || selectedWeek.value || undefined),
+    ])
   } catch (e) {
     metrics.value = {}
   } finally {
@@ -880,6 +964,19 @@ onMounted(loadAll)
 }
 @media (max-width: 960px) {
   .l1-row { grid-template-columns: 1fr; }
+}
+.rp-batch__item { flex-wrap: nowrap; }
+.rp-batch__item .mp-name { flex: 1 1 auto; min-width: 0; }
+.rp-batch__meta {
+  flex: 0 1 190px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
+}
+.rp-batch__city { flex: 0 0 auto; color: var(--text-secondary); }
+@media (max-width: 1100px) {
+  .rp-batch__meta { flex-basis: 130px; }
 }
 </style>
 

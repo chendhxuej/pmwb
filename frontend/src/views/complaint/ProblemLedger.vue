@@ -122,7 +122,7 @@
 
         <el-tab-pane :label="`待确认候选（${candidates.length}）`" name="candidate">
           <div class="tab-bar">
-            <span class="tab-hint">候选来源：<b>主要投诉点标准类</b>（闭集，按归因锚点 ID 关联）+ 旧根因簇扫描；<b>确认入账</b>后才进入台账、才能挂措施</span>
+            <span class="tab-hint">候选来源：<b>AI 真实问题批量投诉</b>（同周 ≥3 单）+ <b>主要投诉点标准类</b>（闭集）+ 旧根因簇扫描；<b>确认入账</b>后才进入台账、才能挂措施</span>
             <el-tag v-if="anchorFilter" type="primary" size="small" effect="plain" closable @close="anchorFilter=''">
               已定位锚点·{{ anchorFilter }}
             </el-tag>
@@ -133,9 +133,12 @@
           </el-table-column>
           <el-table-column prop="title" label="标题" min-width="180" show-overflow-tooltip />
           <el-table-column prop="category_l2" label="场景" min-width="130" show-overflow-tooltip />
-          <el-table-column label="归因锚点（主要投诉点标准类）" width="210">
+          <el-table-column label="归因锚点" width="210">
             <template #default="{ row }">
-              <el-tag v-if="row.module_problem_id" type="success" size="small" effect="plain" :title="row.module_problem_id">
+              <el-tag v-if="row.real_problem_code" type="primary" size="small" effect="plain" :title="'AI真实问题·' + row.real_problem_code">
+                AI·{{ row.real_problem_code }}
+              </el-tag>
+              <el-tag v-else-if="row.module_problem_id" type="success" size="small" effect="plain" :title="row.module_problem_id">
                 {{ row.module_problem_name || row.module_problem_id }}
               </el-tag>
               <span v-else>{{ row.rootcause_no || '—' }}</span>

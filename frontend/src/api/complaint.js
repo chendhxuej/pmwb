@@ -25,6 +25,14 @@ export const complaintApi = {
   selfAnalysisOptions() {
     return request.get('/complaint/self-analysis/options')
   },
+  // AI 真实问题批量投诉（模块×真实问题双轴交叉；默认排除泛化类）
+  batchRealProblems(params) {
+    return request.get('/complaint/real-problem/batch', { params })
+  },
+  // 批量投诉一键生成候选台账（默认 dry_run=true）
+  seedRealProblem(params) {
+    return request.post('/complaint/problems/seed-from-real-problem', null, { params })
+  },
   toggleCategory(id, enabled) {
     return request.put(`/complaint/categories/${id}/enabled`, { enabled })
   },

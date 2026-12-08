@@ -840,6 +840,95 @@ def seed_from_module_problem(db: Session, dry_run: bool = False,
     return {"total_modules": len(mp_rows), "created": created, "skipped": skipped}
 
 
+def seed_from_real_problem(db: Session, week: Optional[str] = None,
+                           min_cnt: Optional[int] = None,
+                           dry_run: bool = False) -> Dict:
+    """以 AI 真实问题批量投诉为种子，生成候选问题台账（幂等）。
+
+    与 seed_from_module_problem 并存、互不覆盖：
+      - 本路径锚 real_problem_code，标题取真实问题名，证据含模块×真实问题双轴交叉；
+      - 不填 module_problem_id / rootcause_no，避免 candidate 阶段污染已知问题判定；
+      - 同一 real_problem_code 已入账则只刷新当周证据快照，不新建第二实体；
+      - 候选须走既有 confirm 流程才能关联措施（状态流不变）。
+    """
+    from services.complaint.batch_real_problem import batch_real_problems
+
+    wk = (week or "").strip() or (latest_week(db) or "")
+    if not wk:
+        return {"total_items": 0, "created": [], "existing": [], "week": ""}
+    items = batch_real_problems(db, week=wk, min_cnt=min_cnt, limit=1000)
+    existing = {r[0] for r in db.execute(text(
+        "SELECT real_problem_code FROM pmwb_complaint_problem "
+        "WHERE real_problem_code IS NOT NULL AND real_problem_code <> ''"
+    )).fetchall()}
+
+    created: List[str] = []
+    refreshed: List[str] = []
+    now_ts = datetime.now()
+    for it in items:
+        code = it["real_problem_code"]
+        evidence = {
+            "source": "ai_direct_batch",
+            "week": wk,
+            "min_cnt": int(min_cnt or C.RC_BATCH_WEEK_MIN),
+            "cnt": it["cnt"],
+            "city_cnt": it["city_cnt"],
+            "day_cnt": it["day_cnt"],
+            "module_cnt": it["module_cnt"],
+            "modules": it["modules"][:10],
+            "sample_tickets": it["sample_tickets"],
+            "evidence": it["evidence"],
+        }
+        ev_json = json.dumps(evidence, ensure_ascii=False)
+        if code in existing:
+            if not dry_run:
+                db.execute(text("""
+                    UPDATE pmwb_complaint_problem
+                       SET week_cnt = :n, last_week = :wk, evidence = :ev, updated_at = :ts
+                     WHERE real_problem_code = :code
+                """), {"n": it["cnt"], "wk": wk, "ev": ev_json,
+                       "code": code, "ts": now_ts})
+            refreshed.append(code)
+            continue
+
+        l1 = db.execute(text("""
+            SELECT category_l1 FROM pmwb_complaint_ticket
+             WHERE week = :wk AND real_problem_code = :code
+               AND category_l1 IS NOT NULL AND category_l1 <> ''
+             GROUP BY category_l1 ORDER BY COUNT(*) DESC LIMIT 1
+        """), {"wk": wk, "code": code}).scalar() or ""
+        problem_no = _next_problem_no(db, wk)
+        if dry_run:
+            created.append(f"{code}(dry)")
+            continue
+        db.execute(text("""
+            INSERT INTO pmwb_complaint_problem
+                (problem_no, title, category_l1, category_l2, rootcause_no, rootcause_nos,
+                 module_problem_id, real_problem_code, source_type, rule_hits, evidence,
+                 status, first_week, last_week, active_weeks, quiet_weeks, week_cnt,
+                 peak_cnt, total_cnt, recur_cnt, recur_weeks, created_at, updated_at)
+            VALUES
+                (:no, :title, :l1, :l2, NULL, NULL, NULL, :code, 'ai_batch', :hits,
+                 :ev, 'candidate', :wk, :wk, 1, 0, :cnt, :cnt, :cnt, 0, 0, :ts, :ts)
+        """), {
+            "no": problem_no,
+            "title": (it["real_problem"] or code)[:200],
+            "l1": l1,
+            "l2": (it.get("top_module") or "")[:64],
+            "code": code,
+            "hits": f"ai_batch_week_{int(min_cnt or C.RC_BATCH_WEEK_MIN)}",
+            "ev": ev_json,
+            "wk": wk,
+            "cnt": it["cnt"],
+            "ts": now_ts,
+        })
+        created.append(problem_no)
+    if not dry_run:
+        db.commit()
+    return {"week": wk, "total_items": len(items), "created": created,
+            "refreshed": refreshed, "dry_run": bool(dry_run)}
+
+
 # ── 问题↔措施 多对多 ─────────────────────────────────────────
 def link_action(db: Session, problem_no: str, action_no: str, is_primary: bool = False,
                 linked_by: str = "", note: str = "",
@@ -991,15 +1080,20 @@ def _attach_week_stats(db: Session, items: List[Dict], stat_week: str) -> None:
     口径（唯一实现，禁别处另算）：
       - week_delta：该问题锚点在 stat_week 当周的新增投诉单量；
       - cum_total ：该问题锚点在 stat_week **及之前**的累计单量（与指定周视角一致）。
-    锚点双源：旧 rootcause 簇（rootcause_no/rootcause_nos）+ 新闭集模块问题（module_problem_id），
-    按各自映射汇总；一条问题两种锚点不会同时有（种子问题只挂 module_problem_id）。
+    锚点三源：旧 rootcause 簇（rootcause_no/rootcause_nos）+ 闭集模块问题（module_problem_id）
+    + AI 真实问题（real_problem_code），按各自映射汇总；三条路径互斥，新增 AI 锚点问题
+    不显示 0 增量。
     """
     rc_to_items: Dict[str, List[Dict]] = {}
     mp_to_items: Dict[str, List[Dict]] = {}
+    rp_to_items: Dict[str, List[Dict]] = {}
     for it in items:
         it["week_delta"] = 0
         it["cum_total"] = 0
         it["stat_week"] = stat_week
+        rp = (it.get("real_problem_code") or "").strip()
+        if rp:
+            rp_to_items.setdefault(rp, []).append(it)
         mid = (it.get("module_problem_id") or "").strip()
         if mid:
             mp_to_items.setdefault(mid, []).append(it)
@@ -1019,6 +1113,23 @@ def _attach_week_stats(db: Session, items: List[Dict], stat_week: str) -> None:
         for rc, wk, c in rows:
             cnt = int(c or 0)
             for it in rc_to_items.get(rc, []):
+                if wk == stat_week:
+                    it["week_delta"] += cnt
+                if _week_tuple(wk) <= st:
+                    it["cum_total"] += cnt
+    # AI 真实问题路径（与批量投诉识别同源：real_problem_code + 同周）
+    if rp_to_items:
+        keys = list(rp_to_items.keys())
+        marks = ",".join(f":p{i}" for i in range(len(keys)))
+        rows = db.execute(text(
+            f"SELECT real_problem_code, week, COUNT(*) c FROM pmwb_complaint_ticket "
+            f"WHERE real_problem_code IN ({marks}) AND real_problem_source = 'ai_direct' "
+            f"  AND week IS NOT NULL AND week <> '' "
+            f"GROUP BY real_problem_code, week"
+        ), {f"p{i}": v for i, v in enumerate(keys)}).fetchall()
+        for rp, wk, c in rows:
+            cnt = int(c or 0)
+            for it in rp_to_items.get(rp, []):
                 if wk == stat_week:
                     it["week_delta"] += cnt
                 if _week_tuple(wk) <= st:
@@ -1108,8 +1219,8 @@ def list_problems(db: Session, status: str = "", week: str = "", l1: str = "",
 def weekly_trajectory(db: Session, problem_no: str, weeks: int = 12) -> List[Dict]:
     """问题周度轨迹（近 N 周，按根因簇统计——与归并锚点同口径）。"""
     p = db.execute(text(
-        "SELECT rootcause_no, rootcause_nos, first_week FROM pmwb_complaint_problem "
-        "WHERE problem_no = :no"
+        "SELECT rootcause_no, rootcause_nos, real_problem_code, first_week "
+        "FROM pmwb_complaint_problem WHERE problem_no = :no"
     ), {"no": problem_no}).mappings().first()
     if not p:
         return []
@@ -1119,9 +1230,17 @@ def weekly_trajectory(db: Session, problem_no: str, weeks: int = 12) -> List[Dic
     if not latest:
         return []
     nos = _problem_cluster_nos(dict(p))
+    rp = (p["real_problem_code"] or "").strip()
+    rp_by_week = {}
+    if rp:
+        rp_by_week = {r[0]: int(r[1] or 0) for r in db.execute(text(
+            "SELECT week, COUNT(*) FROM pmwb_complaint_ticket "
+            "WHERE real_problem_code = :rp AND real_problem_source = 'ai_direct' "
+            "  AND week IS NOT NULL AND week <> '' GROUP BY week"
+        ), {"rp": rp}).fetchall()}
     out = []
     for w in recent_weeks(latest, weeks):
-        cnt = week_count(db, nos, w) if nos else 0
+        cnt = rp_by_week.get(w, 0) if rp else (week_count(db, nos, w) if nos else 0)
         out.append({"week": w, "cnt": cnt,
                     "active": w >= (p["first_week"] or "9999")})
     return out

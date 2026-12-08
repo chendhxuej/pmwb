@@ -8,10 +8,12 @@
   没有这个判定，投诉现状页就只剩「本周多少单」这种统计，而统计不能指导压降。
 
 判定口径（唯一实现，禁在路由/脚本另写）：
-  1. 工单 → 问题实体（**双锚，2026-11-10 修**）：
-     a) 根因簇：ticket.rootcause_no（rootcause.py / rootcause_lib.py 写入）→ 问题台账 rootcause_no/nos
-     b) 功能模块：pmwb_complaint_ticket_module.module_problem_id → 问题台账 module_problem_id
-     两锚任一命中在办问题即视为「已知」；簇锚优先（粒度更细、直达具体缺陷对象）。
+  1. 工单 → 问题实体（**三锚，2026-12-08 扩**）：
+     a) 根因簇：ticket.rootcause_no → 问题台账 rootcause_no/nos
+     b) 功能模块：pmwb_complaint_ticket_module.module_problem_id → 台账 module_problem_id
+     c) AI 真实问题：ticket.real_problem_code → 台账 real_problem_code（批量投诉候选确认后生效）
+     任一命中在办问题（open/resolving）即视为「已知」；优先级 簇 → 模块 → AI 真实问题。
+     candidate 未确认仍算新增，与既有口径一致。
   2. **已知** = 已被某个在办问题（open / resolving）收纳 —— 即组织已认账、正在处理；
      **新增** = 未被在办问题收纳（含 candidate 未确认：AI 已识别但组织未认账，仍算新增）。
   3. 既无根因簇、又无模块归类的工单（信息不足 / 未归并 / 未归类）→ known_flag = NULL，
@@ -43,7 +45,7 @@ def _inflight_rows(db: Session):
     """在办问题原始行（唯一取数点，供三种映射共用）。"""
     return db.execute(text(
         "SELECT problem_no, title, rootcause_no, rootcause_nos, module_problem_id, "
-        "       owner, status, category_l1, last_week "
+        "       real_problem_code, owner, status, category_l1, last_week "
         "FROM pmwb_complaint_problem "
         "WHERE status IN ('open', 'resolving')"
     )).mappings().all()
@@ -85,6 +87,16 @@ def inflight_module_map(db: Session) -> Dict[str, Dict[str, Any]]:
         mid = str(r["module_problem_id"] or "").strip()
         if mid:
             out.setdefault(mid, _row_info(r))
+    return out
+
+
+def inflight_real_problem_map(db: Session) -> Dict[str, Dict[str, Any]]:
+    """在办问题覆盖的 AI 真实问题 → 问题信息（批量投诉候选确认后生效）。"""
+    out: Dict[str, Dict[str, Any]] = {}
+    for r in _inflight_rows(db):
+        rp = str(r["real_problem_code"] or "").strip()
+        if rp:
+            out.setdefault(rp, _row_info(r))
     return out
 
 
@@ -134,6 +146,7 @@ def mark(db: Session, weeks: Optional[List[str]] = None, commit: bool = True) ->
     """
     cmap = inflight_cluster_map(db)
     mmap = inflight_module_map(db)
+    rpmap = inflight_real_problem_map(db)
     # 非缺陷类（如 MP-CONSULT 使用咨询）：本质不是缺陷问题，不进已知率的分子分母
     non_defect = {r[0] for r in db.execute(text(
         "SELECT module_problem_id FROM pmwb_complaint_module_problem WHERE is_defect = 0"))}
@@ -144,23 +157,29 @@ def mark(db: Session, weeks: Optional[List[str]] = None, commit: bool = True) ->
         week_cond = f" AND t.week IN ({marks})"
         params.update({f"w{i}": w for i, w in enumerate(weeks)})
 
-    # 一次联查带出「根因簇 + 功能模块集合」，避免逐单回查（1582 单量级可接受）
+    # 一次联查带出「根因簇 + 功能模块集合 + AI 真实问题」，Python 聚合跨库一致
+    # （不用 MySQL 专有 GROUP_CONCAT，SQLite 测试库也能跑）
     rows = db.execute(text(
-        "SELECT t.id, t.rootcause_no, "
-        "       GROUP_CONCAT(tm.module_problem_id ORDER BY tm.module_problem_id) AS mids "
+        "SELECT t.id, t.rootcause_no, t.real_problem_code, tm.module_problem_id "
         "FROM pmwb_complaint_ticket t "
         "LEFT JOIN pmwb_complaint_ticket_module tm ON tm.ticket_no = t.ticket_no "
         "WHERE ((t.rootcause_no IS NOT NULL AND t.rootcause_no != '') "
-        "       OR tm.module_problem_id IS NOT NULL)"
+        "       OR tm.module_problem_id IS NOT NULL "
+        "       OR (t.real_problem_code IS NOT NULL AND t.real_problem_code != ''))"
         f"{week_cond} "
-        "GROUP BY t.id, t.rootcause_no"
     ), params).fetchall()
+    agg = {}
+    for r in rows:
+        d = agg.setdefault(int(r[0]), {"rc": r[1], "rp": r[2], "mids": []})
+        if r[3]:
+            d["mids"].append(str(r[3]).strip())
 
     known = new = consult = 0
     hit_by_module = 0
-    for r in rows:
-        rc = str(r[1]).strip() if r[1] else ""
-        mids = [m.strip() for m in str(r[2] or "").split(",") if m.strip()]
+    for tid, d in agg.items():
+        rc = str(d["rc"]).strip() if d["rc"] else ""
+        rp = str(d["rp"] or "").strip()
+        mids = [m for m in d["mids"] if m]
         info = cmap.get(rc) if rc else None
         if not info:
             for mid in mids:
@@ -168,30 +187,41 @@ def mark(db: Session, weeks: Optional[List[str]] = None, commit: bool = True) ->
                 if info:
                     hit_by_module += 1
                     break
+        if not info and rp:
+            info = rpmap.get(rp)
         if info:
             db.execute(text(
                 "UPDATE pmwb_complaint_ticket SET known_flag = 1, known_problem_no = :pn "
                 "WHERE id = :i"
-            ), {"pn": info["problem_no"], "i": r[0]})
+            ), {"pn": info["problem_no"], "i": tid})
             known += 1
+        elif not rc and not mids:
+            # 只有 AI 真实问题、无簇无模块归类：沿用「未归类不参与分母」口径，
+            # 防止 AI 全量识别把原本隔离的咨询/信息不足单拉进已知率分母。
+            db.execute(text(
+                "UPDATE pmwb_complaint_ticket SET known_flag = NULL, known_problem_no = NULL "
+                "WHERE id = :i"
+            ), {"i": tid})
+            consult += 1
         elif mids and non_defect and all(m in non_defect for m in mids):
             # 全部归类都是非缺陷（咨询/使用操作问题）→ 不参与已知率，避免把咨询当「新增问题」
             db.execute(text(
                 "UPDATE pmwb_complaint_ticket SET known_flag = NULL, known_problem_no = NULL "
                 "WHERE id = :i"
-            ), {"i": r[0]})
+            ), {"i": tid})
             consult += 1
         else:
             db.execute(text(
                 "UPDATE pmwb_complaint_ticket SET known_flag = 0, known_problem_no = NULL "
                 "WHERE id = :i"
-            ), {"i": r[0]})
+            ), {"i": tid})
             new += 1
 
     # 既无簇又无模块归类的工单：标记清空（不参与已知率分母）
     clear_where = ("NOT EXISTS (SELECT 1 FROM pmwb_complaint_ticket_module tm "
                    "WHERE tm.ticket_no = t.ticket_no) "
-                   "AND (t.rootcause_no IS NULL OR t.rootcause_no = '')")
+                   "AND (t.rootcause_no IS NULL OR t.rootcause_no = '') "
+                   "AND (t.real_problem_code IS NULL OR t.real_problem_code = '')")
     if weeks:
         marks = ", ".join(f":w{i}" for i in range(len(weeks)))
         clear_where += f" AND t.week IN ({marks})"

@@ -2247,6 +2247,8 @@ class PmwbComplaintProblem(Base):
     # problem 表既兼容旧 rootcause 锚，也支持新 module_problem_id 锚；两条路径共存，
     #  drilling/聚合按字段有无自动选路，禁第二份真相。
     module_problem_id = Column(String(32), index=True, comment="闭集模块问题ID锚点（MP- 前缀；为空=旧根因簇锚问题）")
+    # 2026-12-08 新增：AI 主体真实问题锚点，批量投诉候选入账用；与上述两锚共存。
+    real_problem_code = Column(String(16), comment="AI主体真实问题锚点（RPxx；空=非AI批量入账）")
 
     source_type = Column(
         String(32), nullable=False, default="candidate",
@@ -2286,6 +2288,7 @@ class PmwbComplaintProblem(Base):
         Index("idx_cp_l2", "category_l2"),
         Index("idx_cp_week", "last_week"),
         Index("idx_cp_source", "source_type"),
+        Index("idx_cp_real_problem", "real_problem_code"),
         {"comment": "客诉共性问题台账（闭环管理主体）"},
     )
 
