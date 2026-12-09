@@ -2,7 +2,9 @@
 from datetime import datetime
 from typing import List, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from utils.validators import validate_email_strict
 
 
 # ---------------------------------------------------------------------------
@@ -71,6 +73,24 @@ class OrgOut(BaseModel):
 # ---------------------------------------------------------------------------
 # 人员
 # ---------------------------------------------------------------------------
+def _normalize_email(value: Optional[str]) -> Optional[str]:
+    """人员邮箱规范化：空串视为未填；非空必须是合法邮箱。
+
+    页面手填邮箱曾把姓名写进 email 字段（如「汪精深」），入库后会议通知发信时
+    被邮件中心 500 拒收且用户看不到原因（2026-12-09 事故）。这里在入口拦住。
+    """
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    if not validate_email_strict(text):
+        raise ValueError(
+            "邮箱格式不正确：需为真实邮箱（如 name@domain.com）；无邮箱请留空"
+        )
+    return text
+
+
 class StaffCreate(BaseModel):
     name: str
     org_id: int
@@ -79,6 +99,8 @@ class StaffCreate(BaseModel):
     role_hint: Optional[str] = None
     sort: Optional[int] = 0
     enabled: Optional[bool] = True
+
+    _check_email = field_validator("email")(_normalize_email)
 
 
 class StaffUpdate(BaseModel):
@@ -89,6 +111,8 @@ class StaffUpdate(BaseModel):
     role_hint: Optional[str] = None
     sort: Optional[int] = None
     enabled: Optional[bool] = None
+
+    _check_email = field_validator("email")(_normalize_email)
 
 
 class StaffOut(BaseModel):

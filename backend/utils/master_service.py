@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import httpx
 
 from core.config import settings
+from utils.validators import validate_email_strict
 
 logger = logging.getLogger(__name__)
 
@@ -300,9 +301,11 @@ class MasterServiceClient:
         return None
 
     def staff_email_index(self) -> Dict[str, str]:
-        """返回 {姓名: 邮箱} 索引（仅启用且有邮箱的人员）。
+        """返回 {姓名: 邮箱} 索引（仅启用且邮箱合法的人员）。
 
         用于邮件收件人按姓名解析邮箱，避免逐个姓名发起 HTTP 请求。
+        email 脏数据（把姓名填进邮箱，如「汪精深」）不得进索引：否则会被当作
+        「已解析成功」拼进收件人，最终被邮件中心 500 拒收（2026-12-09 事故）。
         """
         try:
             staffs = self.list_staffs() or []
@@ -311,8 +314,14 @@ class MasterServiceClient:
             return {}
         idx: Dict[str, str] = {}
         for s in staffs:
-            if s.get("enabled", True) and s.get("email"):
-                idx[s.get("name")] = s["email"]
+            email = str(s.get("email") or "").strip()
+            if s.get("enabled", True) and validate_email_strict(email):
+                idx[s.get("name")] = email
+            elif email and not validate_email_strict(email):
+                logger.warning(
+                    "人员邮箱非法，已跳过（请修正基础数据）：name=%s email=%r",
+                    s.get("name"), email,
+                )
         return idx
 
     def resolve_staff_emails(self, names: List[str]) -> Dict[str, Optional[str]]:

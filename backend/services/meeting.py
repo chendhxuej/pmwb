@@ -447,10 +447,12 @@ class MeetingService(BaseService[PmwbMeeting]):
                 target = e
             else:
                 target = name_map.get(e)
-            if not target:
-                if not validate_email_strict(e):
-                    unresolved.append(e)
+            # 解析结果必须二次校验：人员中台 email 脏数据（如把姓名填进邮箱）返回的
+            # 仍是非法串，若原样拼进收件人会被邮件中心 500 拒收（2026-12-09 事故）。
+            if not target or not validate_email_strict(str(target).strip()):
+                unresolved.append(e)
                 continue
+            target = str(target).strip()
             if target not in seen:
                 seen.add(target)
                 emails.append(target)

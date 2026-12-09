@@ -51,7 +51,19 @@ class EmailCenterClient:
 
         try:
             response = self.client.post("/api/send", json=payload)
-            response.raise_for_status()
+            if response.status_code >= 400:
+                # 直接抛裸 HTTP 错误时调用方只看到「Server error '500 ...'」，
+                # 真实原因（如收件人非法）全被埋掉；这里把邮件中心返回的 error 透出。
+                detail = ""
+                try:
+                    parsed = response.json()
+                    if isinstance(parsed, dict):
+                        detail = str(parsed.get("error") or "")
+                except Exception:  # noqa: BLE001
+                    detail = (response.text or "")[:200]
+                raise RuntimeError(
+                    f"邮件中心返回 {response.status_code}：{detail or '未知错误'}"
+                )
         except Exception as exc:  # noqa: BLE001
             logger.warning("发送邮件失败: %s", exc)
             if raise_on_error:
