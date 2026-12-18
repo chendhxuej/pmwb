@@ -121,7 +121,12 @@ class BasicDataService:
         return staffs
 
     def create_staff(self, db: Session, data: dict) -> Optional[dict]:
-        return master_service_client.create_staff(data)
+        # 中台原文（如「人员已存在：孙开祥」）必须原样透出，
+        # 否则页面只剩「创建人员失败」，用户无从下手（对齐 create_org）。
+        try:
+            return master_service_client.create_staff(data, raise_error=True)
+        except MasterServiceError as exc:
+            raise ValidationException(str(exc))
 
     def update_staff(self, db: Session, staff_id: int, data: dict) -> Optional[dict]:
         return master_service_client.update_staff(staff_id, data)

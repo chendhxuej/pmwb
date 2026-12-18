@@ -201,9 +201,15 @@ class MasterServiceClient:
                 return s
         return None
 
-    def create_staff(self, data: dict) -> Optional[dict]:
+    def create_staff(self, data: dict, raise_error: bool = False) -> Optional[dict]:
+        # 与 create_org 对齐：业务错误（如「人员已存在：孙开祥」，uk_staff_name_org
+        # 唯一约束）必须把中台原文透出，否则上层只剩笼统的「创建人员失败」。
         r = self._request("POST", "/api/v1/basic-data/staffs", json=data)
-        return r["data"] if r["ok"] else None
+        if r["ok"]:
+            return r["data"]
+        if raise_error:
+            raise MasterServiceError(r["error"] or "创建人员失败", r.get("status"))
+        return None
 
     def update_staff(self, staff_id: int, data: dict) -> Optional[dict]:
         r = self._request("PUT", f"/api/v1/basic-data/staffs/{staff_id}", json=data)
