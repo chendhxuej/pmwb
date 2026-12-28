@@ -206,6 +206,22 @@ async function main() {
     check('按上次发送预选并明示可取消',
       preselect.names.length === 2 && preselect.names.includes('秦新') && preselect.bar.includes('按上次发送预选'), preselect)
 
+    const fallback = await evalp(`(() => {
+      const legacy = ${JSON.stringify(TEST_CONTACTS.map(({ roleHint, ...rest }) => rest))};
+      _selectedContactKeys.clear();
+      _recipientUiState.keyword = '';
+      _recipientUiState.othersExpanded = false;
+      renderRecipientOptions(legacy);
+      return {
+        names: document.querySelectorAll('.recipient-grid-name').length,
+        hasTip: !!document.querySelector('.recipient-fallback-tip'),
+        hasToggle: !!document.getElementById('btn-toggle-others'),
+        tip: document.querySelector('.recipient-fallback-tip')?.textContent || '',
+      };
+    })()`)
+    check('旧后端无 roleHint 时降级平铺全部人员并提示重启',
+      fallback.names === TEST_CONTACTS.length && fallback.hasTip && !fallback.hasToggle && fallback.tip.includes('重启'), fallback)
+
     console.log(`\n========== 结果: ${pass} PASS / ${fail} FAIL ==========`)
     process.exitCode = fail > 0 ? 1 : 0
   } finally {

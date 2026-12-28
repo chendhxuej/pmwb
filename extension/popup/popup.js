@@ -1549,6 +1549,8 @@ function renderRecipientOptions(contacts) {
   }
 
   const kw = (_recipientUiState.keyword || '').trim().toLowerCase();
+  // 后端未返回 roleHint（旧进程/接口升版前）时不能静默把全部人塞进「其他人员」
+  const hasRoleLayer = contacts.some(c => c.roleHint !== undefined);
   const matched = kw ? contacts.filter(c =>
     [c.name, c.system, c.email, c.roleHint].some(v => String(v || '').toLowerCase().includes(kw))
   ) : contacts;
@@ -1595,7 +1597,10 @@ function renderRecipientOptions(contacts) {
   };
 
   let html = '';
-  if (kw) {
+  if (!hasRoleLayer) {
+    html += `<div class="recipient-fallback-tip">未获取到人员身份数据（需重启 PMWB 后端后生效），当前直接展示全部 ${contacts.length} 人。</div>`;
+    html += renderCards(kw ? matched : contacts, false);
+  } else if (kw) {
     html += `<div class="recipient-section-head"><span>搜索结果 · ${matched.length} 人</span></div>`;
     html += matched.length ? (renderCards(saList, false) + renderCards(otherList, false)) : '<div class="empty-hint">无匹配联系人</div>';
   } else {
