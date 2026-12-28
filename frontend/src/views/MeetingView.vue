@@ -126,6 +126,29 @@
               <span class="mt-tag" :class="typeTagCls(m.meeting_type)">{{
                 typeText(m.meeting_type)
               }}</span>
+              <div class="mt-actions" @click.stop>
+                <el-dropdown trigger="click" @command="(s) => changeMeetingStatus(m, s)">
+                  <button
+                    class="mt-act mt-act-status"
+                    :class="'is-' + m.status"
+                    :title="`当前状态：${statusLabel(m.status)}，点击更改`"
+                  >
+                    {{ statusLabel(m.status) }} ▾
+                  </button>
+                  <template #dropdown>
+                    <el-dropdown-menu>
+                      <el-dropdown-item
+                        v-for="s in statusOptions"
+                        :key="s.value"
+                        :command="s.value"
+                        :disabled="s.value === m.status"
+                      >{{ s.label }}</el-dropdown-item>
+                    </el-dropdown-menu>
+                  </template>
+                </el-dropdown>
+                <button class="mt-act" title="发送会议通知邮件" @click="openMailDialog('notice', m)">✉ 通知</button>
+                <button class="mt-act" title="发送会议纪要邮件" @click="openMailDialog('minutes', m)">✉ 纪要</button>
+              </div>
             </div>
           </div>
           <div v-if="!selectedMeetings.length" class="empty-hint">
@@ -1223,6 +1246,7 @@ const handleDeleteTemplate = async (row) => {
 // 原本地数组写作「计划中 / 没参会」，与 TodoView 等处 <StatusBadge module="meeting">
 // 展示的注册表文案「已计划 / 未参会」不一致；收敛后全站统一。
 const statusOptions = computed(() => domainOptions('meeting'))
+const statusLabel = (s) => statusOptions.value.find((x) => x.value === s)?.label || s || '—'
 
 const actionCategoryOptions = [
   { value: 'requirement', label: '需求' },
@@ -1576,6 +1600,21 @@ const markNoMinutes = async (m) => {
   }
 }
 
+// 日列表行内更改会议状态（唯一源 = statusOptions / 后端注册表）
+const changeMeetingStatus = async (m, status) => {
+  if (!status || status === m.status) return
+  try {
+    await meetingApi.updateMeeting(m.id, { status })
+    ElMessage.success(`「${m.title}」状态已改为 ${statusLabel(status)}`)
+    await loadMeetings()
+    if (detailVisible.value && detailMeeting.value?.id === m.id) {
+      detailMeeting.value = await meetingApi.getMeeting(m.id)
+    }
+  } catch (e) {
+    ElMessage.error(e?.response?.data?.message || '状态更新失败，请重试')
+  }
+}
+
 /* ── 纪要编辑器：议题 / 待办 ── */
 const addAgenda = () => {
   if (!detailMeeting.value.agendas) detailMeeting.value.agendas = []
@@ -1748,6 +1787,7 @@ const saveMinutes = async () => {
 
 /* ── 一键发送会议邮件（通知 / 纪要） ── */
 const mailVisible = ref(false)
+const mailMeeting = ref(null) // 发信目标会议（详情抽屉或日列表行，避免依赖抽屉打开态）
 const mailType = ref('notice') // notice | minutes
 const mailTo = ref([]) // string[]: 邮箱优先，无邮箱回退姓名
 const mailCcList = ref([]) // string[]
@@ -1868,7 +1908,7 @@ const buildMinutesBody = (m) => {
 }
 
 const applyTemplate = () => {
-  const m = detailMeeting.value
+  const m = mailMeeting.value
   if (!m) return
   const names = (m.attendees || []).map((a) => a.name).filter(Boolean)
   if (mailType.value === 'notice') {
@@ -1899,12 +1939,17 @@ const applyTemplate = () => {
   }
 }
 
-const openMailDialog = (type) => {
+const openMailDialog = async (type, meeting = null) => {
+  // meeting 传入时（日列表行内按钮）取列表完整对象，必要时按 id 拉详情，确保议题/行动项/附件齐全
+  let target = meeting || detailMeeting.value
+  if (typeof target === 'number' || (target && target.id && !target.attendees)) {
+    target = await meetingApi.getMeeting(typeof target === 'number' ? target : target.id)
+  }
+  if (!target) return
+  mailMeeting.value = target
   mailType.value = type
   // 默认收件人 = 参会人姓名（去重），StaffSelect 会自动匹配邮箱
-  const names = (detailMeeting.value?.attendees || [])
-    .map((a) => a.name)
-    .filter(Boolean)
+  const names = (target.attendees || []).map((a) => a.name).filter(Boolean)
   const seen = new Set()
   mailTo.value = names.filter((n) => {
     if (seen.has(n)) return false
@@ -1913,7 +1958,7 @@ const openMailDialog = (type) => {
   })
   mailCcList.value = []
   // 自动关联会议附件（后端 send_mail 缺省也是全带，双保险一致）
-  mailAttachments.value = (detailMeeting.value?.attachments || []).map((a) => ({
+  mailAttachments.value = (target.attachments || []).map((a) => ({
     name: a.name,
     size: a.size,
     from_meeting: true,
@@ -1923,7 +1968,7 @@ const openMailDialog = (type) => {
 }
 
 const onComposeSend = async (payload) => {
-  const m = detailMeeting.value
+  const m = mailMeeting.value
   if (!m) throw new Error('会议信息不存在')
   const to = (payload.to || []).filter(Boolean)
   const cc = (payload.cc || []).filter(Boolean)
@@ -2607,6 +2652,41 @@ onMounted(async () => {
   background: var(--accent-soft);
   color: var(--accent);
   margin-top: 6px;
+}
+.mt-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  flex-wrap: wrap;
+}
+.mt-act {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: all var(--transition-fast);
+}
+.mt-act:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.mt-act-status.is-planned {
+  color: var(--warning);
+  border-color: var(--warning);
+}
+.mt-act-status.is-held {
+  color: var(--success);
+  border-color: var(--success);
 }
 .empty-hint {
   font-size: 12.5px;
