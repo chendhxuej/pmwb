@@ -111,23 +111,29 @@ def dev_entered_map(db, req_ids: Optional[List[str]] = None) -> Dict[str, date]:
     return out
 
 
-def dev_days_map(db, as_of: Optional[date] = None) -> Dict[str, int]:
+def dev_days_map(db, as_of: Optional[date] = None, req_ids=None) -> Dict[str, int]:
     """「开发中且未上线」需求的已开发天数映射（自然日差，与 collect 完全同源）。
 
     需求列表 dev_days_gt 检索与敏感池 R5 判定的同源入口，禁另造第二份算法。
     口径：ext.status='dev' + 未上线（delivered_date 空且开发工单 go_live_date 全空，
     与 collect 未上线判定一致）+ stage_log stage='dev' 有 entered_at。
+    可选 ``req_ids`` 仅收窄扫描范围（如列表只展示当页 20 条），算法口径不变。
     """
     if as_of is None:
         as_of = date.today()
-    exts = db.query(PmwbRequirementExt).filter(PmwbRequirementExt.status == DEV_STATUS).all()
-    req_ids = [e.req_id for e in exts if e.req_id]
-    entered_map = dev_entered_map(db, req_ids)
+    scope = list(req_ids) if req_ids is not None else None
+    ext_q = db.query(PmwbRequirementExt).filter(PmwbRequirementExt.status == DEV_STATUS)
+    if scope is not None:
+        ext_q = ext_q.filter(PmwbRequirementExt.req_id.in_(scope or ["__none__"]))
+    exts = ext_q.all()
+    scoped_ids = [e.req_id for e in exts if e.req_id]
+    entered_map = dev_entered_map(db, scoped_ids)
 
     # 开发工单上线日期（取最晚，与 collect / requirement_analysis 同口径）
     go_live_map: Dict[str, date] = {}
-    if req_ids:
-        for t in db.query(PmwbDevTicket).filter(PmwbDevTicket.req_id.in_(req_ids)).all():
+    if scoped_ids:
+        ticket_q = db.query(PmwbDevTicket).filter(PmwbDevTicket.req_id.in_(scoped_ids))
+        for t in ticket_q.all():
             d = _to_date(t.go_live_date)
             if d and (t.req_id not in go_live_map or d > go_live_map[t.req_id]):
                 go_live_map[t.req_id] = d

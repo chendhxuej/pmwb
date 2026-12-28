@@ -5,7 +5,6 @@
 <script setup>
 import { ref, watch, onMounted, nextTick } from 'vue'
 import MarkdownIt from 'markdown-it'
-import mermaid from 'mermaid'
 
 const props = defineProps({
   content: { type: String, default: '' },
@@ -19,12 +18,23 @@ const md = new MarkdownIt({
   breaks: false,
 })
 
-mermaid.initialize({
-  startOnLoad: false,
-  theme: 'default',
-  securityLevel: 'loose',
-  fontFamily: 'inherit',
-})
+// mermaid 体积大（~650KB+），仅在正文确实含 mermaid 代码块时按需加载
+let mermaidPromise = null
+function loadMermaid() {
+  if (!mermaidPromise) {
+    mermaidPromise = import('mermaid').then((mod) => {
+      const m = mod.default || mod
+      m.initialize({
+        startOnLoad: false,
+        theme: 'default',
+        securityLevel: 'loose',
+        fontFamily: 'inherit',
+      })
+      return m
+    })
+  }
+  return mermaidPromise
+}
 
 const contentRef = ref(null)
 const renderedHtml = ref('')
@@ -60,6 +70,8 @@ function buildToc(root) {
 
 async function renderMermaid(root) {
   const blocks = root.querySelectorAll('pre code.language-mermaid')
+  if (!blocks.length) return
+  const mermaid = await loadMermaid()
   for (const block of blocks) {
     const code = block.textContent || ''
     const id = `mermaid-${mermaidSeq++}`

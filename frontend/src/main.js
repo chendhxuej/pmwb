@@ -10,7 +10,6 @@ import 'element-plus/theme-chalk/dark/css-vars.css'
 import App from './App.vue'
 import router from './router'
 import { createPinia } from 'pinia'
-import VChart from 'vue-echarts'
 import EnlargeInput from './components/Common/EnlargeInput.vue'
 import { countup } from './composables/countup.js'
 import { loadStatusMeta, subscribeStatusMeta } from './api/statusMeta.js'
@@ -27,7 +26,7 @@ for (const [key, component] of Object.entries(ElementPlusIconsVue)) {
   app.component(key, component)
 }
 
-app.component('VChart', VChart)
+// VChart 由 charts/* 组件各自按需 import，不在入口全局注册（避免首屏拉入 echarts）
 app.component('EnlargeInput', EnlargeInput)
 app.directive('countup', countup)
 
