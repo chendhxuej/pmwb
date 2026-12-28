@@ -306,29 +306,42 @@ class MasterServiceClient:
                 return s["id"]
         return None
 
-    def staff_email_index(self) -> Dict[str, str]:
-        """返回 {姓名: 邮箱} 索引（仅启用且邮箱合法的人员）。
+    def active_email_staffs(self) -> List[dict]:
+        """返回所有启用且邮箱合法的人员（收件人全量数据源，邮箱统一 strip）。
 
-        用于邮件收件人按姓名解析邮箱，避免逐个姓名发起 HTTP 请求。
-        email 脏数据（把姓名填进邮箱，如「汪精深」）不得进索引：否则会被当作
+        口径唯一真相源在人员中台；按姓名解析与插件收件人同步均走此处，
+        禁止各自再拼一份过滤条件。
+        email 脏数据（把姓名填进邮箱，如「汪精深」）不得进入：否则会被当作
         「已解析成功」拼进收件人，最终被邮件中心 500 拒收（2026-12-09 事故）。
         """
         try:
             staffs = self.list_staffs() or []
         except Exception as exc:  # noqa: BLE001
             logger.warning("人员中台拉取人员失败: %s", exc)
-            return {}
-        idx: Dict[str, str] = {}
+            return []
+        result: List[dict] = []
         for s in staffs:
+            if not s.get("enabled", True):
+                continue
             email = str(s.get("email") or "").strip()
-            if s.get("enabled", True) and validate_email_strict(email):
-                idx[s.get("name")] = email
-            elif email and not validate_email_strict(email):
-                logger.warning(
-                    "人员邮箱非法，已跳过（请修正基础数据）：name=%s email=%r",
-                    s.get("name"), email,
-                )
-        return idx
+            if not validate_email_strict(email):
+                if email:
+                    logger.warning(
+                        "人员邮箱非法，已跳过（请修正基础数据）：name=%s email=%r",
+                        s.get("name"), email,
+                    )
+                continue
+            item = dict(s)
+            item["email"] = email
+            result.append(item)
+        return result
+
+    def staff_email_index(self) -> Dict[str, str]:
+        """返回 {姓名: 邮箱} 索引（仅启用且邮箱合法的人员）。
+
+        用于邮件收件人按姓名解析邮箱，避免逐个姓名发起 HTTP 请求。
+        """
+        return {s.get("name"): s["email"] for s in self.active_email_staffs()}
 
     def resolve_staff_emails(self, names: List[str]) -> Dict[str, Optional[str]]:
         """按姓名列表解析人员中台邮箱，返回 {姓名: 邮箱|None}。
@@ -345,17 +358,10 @@ class MasterServiceClient:
         return result
 
     def list_sa_staffs(self) -> List[dict]:
-        """返回所有 role_hint 为 SA 且启用的人员（团队 SA 数据源）。"""
-        try:
-            staffs = self.list_staffs() or []
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("人员中台拉取 SA 人员失败: %s", exc)
-            return []
+        """返回所有 role_hint 为 SA 且启用、邮箱合法的人员（团队 SA 数据源）。"""
         return [
-            s for s in staffs
+            s for s in self.active_email_staffs()
             if (s.get("role_hint") or "").strip() == "SA"
-            and s.get("enabled", True)
-            and s.get("email")
         ]
 
 

@@ -92,6 +92,45 @@ def test_plugin_contact_crud(client: "TestClient"):
     assert resp.json()["exists"] is False
 
 
+def test_plugin_sync_from_master_all_orgs(client: "TestClient", db):
+    """全量同步启用人员（含 DI 非 SA 组织），邮箱 strip、幂等、保留手工联系人。"""
+    from db.models import SaInfo
+    from utils.master_service import master_service_client
+
+    db.add(SaInfo(sa_name="手工联系人", system_name="手工系统", email="manual@example.com"))
+    db.commit()
+
+    fake_staffs = [
+        {"name": "帅敏", "org_name": "DI", "email": "shuaimin@js.chinamobile.com",
+         "role_hint": "产品经理", "enabled": True},
+        {"name": "谢张", "org_name": "DI", "email": " xiezhang@js.chinamobile.com",
+         "role_hint": "产品经理", "enabled": True},
+        {"name": "禁用人员", "org_name": "DI", "email": "off@js.chinamobile.com", "enabled": False},
+        {"name": "脏邮箱", "org_name": "DI", "email": "not-an-email", "enabled": True},
+    ]
+    with patch.object(master_service_client, "list_staffs", return_value=fake_staffs):
+        resp = client.post("/api/v1/plugins/contacts/sync-from-master")
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["success"] is True
+        assert body["created"] == 2
+        assert body["total"] == 2
+        assert body["errors"] == []
+
+        # 再次同步应幂等
+        resp2 = client.post("/api/v1/plugins/contacts/sync-from-master")
+        assert resp2.json()["created"] == 0
+        assert resp2.json()["updated"] == 0
+
+    contacts = client.get("/api/v1/plugins/contacts").json()["contacts"]
+    emails = {c["email"] for c in contacts}
+    assert "shuaimin@js.chinamobile.com" in emails
+    assert "xiezhang@js.chinamobile.com" in emails  # 前导空格已 strip
+    assert "manual@example.com" in emails  # 手工联系人保留
+    assert "off@js.chinamobile.com" not in emails
+    assert any(c["system"] == "DI" for c in contacts)
+
+
 def test_plugin_send_mocked(client: "TestClient"):
     """发信端点契约：返回 {success, messageId}，不实际外发，且透传 type 给邮件中心。"""
     with patch(

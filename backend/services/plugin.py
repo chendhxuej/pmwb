@@ -202,18 +202,21 @@ class PluginService:
         return n
 
     def sync_from_master(self, db: Session) -> Dict[str, Any]:
-        """从人员中台(8001)拉取 role=SA 的人员，upsert 进 sa_info 收件人表。
+        """从人员中台(8001)全量同步启用且邮箱合法的人员到 sa_info 收件人表。
 
-        以 (姓名,系统) 或 邮箱 匹配：已存在则更新邮箱/系统，不存在则新建。
+        不再限定 role_hint=SA：DI 等组织下产品经理/业务专家/组长等同样是需求工单
+        邮件接收人（2026-12-28 修复按组织展示的收件人缺失）。
+        以 (姓名,组织) 或 邮箱 匹配 upsert，同步姓名/邮箱/组织；不删除手工联系人。
         系统(system_name) 取人员中台的 org_name。
         """
         self.ensure_sa_info(db)
-        sa_staffs = master_service_client.list_sa_staffs()
-        if not sa_staffs:
-            return {"created": 0, "updated": 0, "skipped": 0, "errors": ["人员中台无 SA 人员"]}
+        staffs = master_service_client.active_email_staffs()
+        if not staffs:
+            return {"created": 0, "updated": 0, "skipped": 0, "total": 0,
+                    "errors": ["人员中台无可用人员"]}
         created = updated = skipped = 0
         errors: List[str] = []
-        for s in sa_staffs:
+        for s in staffs:
             name = (s.get("name") or "").strip()
             email = (s.get("email") or "").strip()
             org = (s.get("org_name") or "").strip()
@@ -230,6 +233,9 @@ class PluginService:
                 )
                 if existing:
                     changed = False
+                    if existing.sa_name != name:
+                        existing.sa_name = name
+                        changed = True
                     if existing.email != email:
                         existing.email = email
                         changed = True
@@ -254,7 +260,8 @@ class PluginService:
                 db.rollback()
                 errors.append(f"{name}: {exc}")
                 skipped += 1
-        return {"created": created, "updated": updated, "skipped": skipped, "errors": errors}
+        return {"created": created, "updated": updated, "skipped": skipped,
+                "total": len(staffs), "errors": errors}
 
 
 plugin_service = PluginService()

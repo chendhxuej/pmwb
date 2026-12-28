@@ -2829,7 +2829,7 @@ function bindEvents() {
     });
   }
 
-  // 从人员中台(8001)同步 role=SA 人员到收件人表
+  // 从人员中台(8001)全量同步启用人员到收件人表
   const btnSyncMaster = document.getElementById('btn-sync-master');
   if (btnSyncMaster) {
     btnSyncMaster.addEventListener('click', async () => {
@@ -2837,7 +2837,7 @@ function bindEvents() {
       const oldText = btnSyncMaster.textContent;
       btnSyncMaster.textContent = '同步中...';
       try {
-        showToast('正在从人员中台同步 SA 收件人...', 'success');
+        showToast('正在从人员中台同步收件人...', 'success');
         const response = await fetch(`${RELAY_SERVER}/plugins/contacts/sync-from-master`, {
           method: 'POST',
           signal: AbortSignal.timeout(15000),

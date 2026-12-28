@@ -151,7 +151,7 @@ def list_contacts(db: Session = Depends(get_db)):
 
 @router.post("/contacts/sync-from-master")
 def sync_contacts_from_master(db: Session = Depends(get_db)):
-    """从人员中台(8001)同步 role=SA 人员到插件收件人表（sa_info）。"""
+    """从人员中台(8001)全量同步启用人员到插件收件人表（sa_info）。"""
     try:
         result = plugin_service.sync_from_master(db)
         return {"success": True, **result}
