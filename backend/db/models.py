@@ -1143,6 +1143,7 @@ class SaInfo(Base):
     system_name = Column(String(255), default=None, comment="系统名称")
     email = Column(String(255), nullable=False, comment="邮箱")
     wechat_nickname = Column(String(255), default=None, comment="微信昵称")
+    role_hint = Column(String(64), default=None, comment="人员中台身份(如SA/产品经理)；空=手工联系人")
     created_at = Column(DateTime, default=now_cn, comment="创建时间")
 
     __table_args__ = (

@@ -104,7 +104,7 @@ def test_plugin_sync_from_master_all_orgs(client: "TestClient", db):
         {"name": "帅敏", "org_name": "DI", "email": "shuaimin@js.chinamobile.com",
          "role_hint": "产品经理", "enabled": True},
         {"name": "谢张", "org_name": "DI", "email": " xiezhang@js.chinamobile.com",
-         "role_hint": "产品经理", "enabled": True},
+         "role_hint": "SA", "enabled": True},
         {"name": "禁用人员", "org_name": "DI", "email": "off@js.chinamobile.com", "enabled": False},
         {"name": "脏邮箱", "org_name": "DI", "email": "not-an-email", "enabled": True},
     ]
@@ -129,6 +129,10 @@ def test_plugin_sync_from_master_all_orgs(client: "TestClient", db):
     assert "manual@example.com" in emails  # 手工联系人保留
     assert "off@js.chinamobile.com" not in emails
     assert any(c["system"] == "DI" for c in contacts)
+    by_name = {c["name"]: c for c in contacts}
+    assert by_name["帅敏"]["roleHint"] == "产品经理"
+    assert by_name["谢张"]["roleHint"] == "SA"
+    assert by_name["手工联系人"]["roleHint"] == ""
 
 
 def test_plugin_send_mocked(client: "TestClient"):

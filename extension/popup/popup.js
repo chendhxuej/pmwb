@@ -890,6 +890,7 @@ async function displayResults(data) {
   if (hasContent) {
     document.getElementById('email-card').style.display = 'block';
     await updateEmailPreview(data);
+    await applyHistoryPreselect();
   }
 
   showToast(hasContent ? '✅ 信息提取成功！' : '⚠️ 部分字段未提取到，请检查提取规则', hasContent ? 'success' : '');
@@ -1085,6 +1086,13 @@ async function sendDirect() {
     const result = await response.json();
     if (result.success) {
       showToast('✅ 邮件发送成功！', 'success');
+
+      // 记录本次收件人，供下次采集后预选（避免在全量人员中重复查找）
+      try {
+        await chrome.storage.local.set({ lastRecipientEmails: to.slice(0, 5) });
+      } catch (e) {
+        console.warn('[Recipients] 保存最近收件人失败:', e.message);
+      }
 
       // 显示 IMAP 已发送存档状态
       if (result.imap) {
@@ -1491,135 +1499,182 @@ async function deleteContact(index) {
   showToast('✅ 已删除', 'success');
 }
 
-function renderRecipientOptions(contacts) {
-  const container = document.getElementById('recipient-list');
+// ==================== 收件人分层选择（常用 SA / 其他人员折叠 + 搜索）====================
+// 选中状态以邮箱为 key，跨搜索/折叠重渲染保持稳定；单一真相源在人员中台 roleHint。
+const _recipientUiState = { keyword: '', othersExpanded: false, preselected: false };
+const _selectedContactKeys = new Set();
+const RECIPIENT_SA_ROLE = 'SA';
 
-  if (!contacts || contacts.length === 0) {
-    container.innerHTML = '<div class="empty-hint">请先在「收件人管理」中导入联系人</div>';
+function contactKey(c) {
+  return String(c.email || `${c.name || ''}@${c.system || ''}`).trim().toLowerCase();
+}
+
+function isSaContact(c) {
+  return String(c.roleHint || '').trim().toUpperCase() === RECIPIENT_SA_ROLE;
+}
+
+function renderSelectedBar() {
+  const bar = document.getElementById('recipient-selected-bar');
+  if (!bar) return;
+  const contacts = window._cachedContacts || [];
+  const selected = contacts.filter(c => _selectedContactKeys.has(contactKey(c)));
+  if (selected.length === 0) {
+    bar.style.display = 'none';
+    bar.innerHTML = '';
     return;
   }
-
-  // 按系统排序
-  const sorted = [...contacts].sort((a, b) => {
-    const sysA = (a.system || '其他').trim();
-    const sysB = (b.system || '其他').trim();
-    return sysA.localeCompare(sysB, 'zh') || (a.name || '').localeCompare(b.name || '', 'zh');
-  });
-
-  // 按系统分组
-  const groups = {};
-  sorted.forEach((c, i) => {
-    const system = (c.system || '其他').trim();
-    if (!groups[system]) groups[system] = [];
-    groups[system].push({ ...c, _idx: contacts.indexOf(c) });
-  });
-
-  let html = '';
-
-  // 全选行
-  html += `
-    <div class="recipient-card" style="margin-bottom:8px;">
-      <div class="recipient-card-header" style="background:#1a73e8;color:#fff;padding:6px 12px;font-size:12px;font-weight:600;border-radius:6px 6px 0 0;">
-        全选 / 取消全选
-      </div>
-      <div class="recipient-card-body" style="border:1px solid #e0e0e0;border-top:none;border-radius:0 0 6px 6px;padding:8px;">
-        <label class="recipient-grid-item recipient-select-all-label" style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:13px;color:#1a73e8;padding:4px 8px;">
-          <input type="checkbox" id="checkbox-select-all" class="recipient-checkbox" style="accent-color:#1a73e8;">
-          <span>全选 / 取消全选</span>
-        </label>
-      </div>
-    </div>
-  `;
-
-  // 每个系统一个卡片 — 外套 3 列网格容器
-  html += '<div class="recipient-card-grid">';
-
-  // 卡片标题栏颜色池
-  const headerColors = ['#1a73e8', '#e8710a', '#0d904f', '#9334e6', '#d93025', '#188038', '#c5221f', '#1967d2', '#ea8600', '#a142f4'];
-
-  let colorIdx = 0;
-  for (const [system, members] of Object.entries(groups)) {
-    const color = headerColors[colorIdx % headerColors.length];
-    colorIdx++;
-    html += `
-      <div class="recipient-card">
-        <div class="recipient-card-header" style="background:${color};">${system}</div>
-        <div class="recipient-card-body">
-          <div class="recipient-grid">
-    `;
-
-    members.forEach(m => {
-      html += `
-            <div class="recipient-grid-item">
-              <input type="checkbox" value="${m._idx}" class="recipient-checkbox">
-              <span class="recipient-grid-name">${m.name || '未知'}</span>
-            </div>
-      `;
-    });
-
-    html += `
-          </div>
-        </div>
-      </div>
-    `;
-  }
-
-  html += '</div>';
-
-  container.innerHTML = html;
-
-  // 全选逻辑
-  const selectAllCb = document.getElementById('checkbox-select-all');
-  if (selectAllCb) {
-    selectAllCb.addEventListener('change', () => {
-      container.querySelectorAll('.recipient-checkbox').forEach(cb => {
-        if (cb.id !== 'checkbox-select-all') {
-          cb.checked = selectAllCb.checked;
-          cb.closest('.recipient-grid-item').classList.toggle('selected', cb.checked);
-        }
-      });
-    });
-  }
-
-  // 勾选框变化
-  container.querySelectorAll('.recipient-checkbox').forEach(cb => {
-    if (cb.id !== 'checkbox-select-all') {
-      cb.addEventListener('change', () => {
-        cb.closest('.recipient-grid-item').classList.toggle('selected', cb.checked);
-        syncSelectAll();
-      });
-    }
-  });
-
-  // 点击整行切换选中
-  container.querySelectorAll('.recipient-grid-item').forEach(item => {
-    item.addEventListener('click', (e) => {
-      if (e.target.tagName === 'INPUT') return;
-      const cb = item.querySelector('input[type="checkbox"]');
-      cb.checked = !cb.checked;
-      item.classList.toggle('selected', cb.checked);
-      syncSelectAll();
+  bar.style.display = 'flex';
+  bar.innerHTML = `<span>已选 ${selected.length} 人${_recipientUiState.preselected ? '（按上次发送预选）' : ''}</span>` +
+    selected.map(c => `<span class="recipient-chip" data-key="${escHtml(contactKey(c))}" title="点击移除">${escHtml(c.name || '未知')} ×</span>`).join('');
+  bar.querySelectorAll('.recipient-chip').forEach(chip => {
+    chip.addEventListener('click', () => {
+      _selectedContactKeys.delete(chip.dataset.key);
+      _recipientUiState.preselected = false;
+      renderRecipientOptions(contacts);
     });
   });
 }
 
-function syncSelectAll() {
-  const allCb = document.getElementById('checkbox-select-all');
-  if (!allCb) return;
-  const checkboxes = document.querySelectorAll('.recipient-checkbox:not(#checkbox-select-all)');
-  const allChecked = checkboxes.length > 0 && Array.from(checkboxes).every(cb => cb.checked);
-  allCb.checked = allChecked;
+function renderRecipientOptions(contacts) {
+  const container = document.getElementById('recipient-list');
+  if (!contacts || contacts.length === 0) {
+    container.innerHTML = '<div class="empty-hint">请先在「收件人管理」中导入联系人</div>';
+    renderSelectedBar();
+    return;
+  }
+
+  const validKeys = new Set(contacts.map(contactKey));
+  for (const k of _selectedContactKeys) {
+    if (!validKeys.has(k)) _selectedContactKeys.delete(k);
+  }
+
+  const kw = (_recipientUiState.keyword || '').trim().toLowerCase();
+  const matched = kw ? contacts.filter(c =>
+    [c.name, c.system, c.email, c.roleHint].some(v => String(v || '').toLowerCase().includes(kw))
+  ) : contacts;
+  const saList = matched.filter(isSaContact);
+  const otherList = matched.filter(c => !isSaContact(c));
+
+  const groupBySystem = (list) => {
+    const groups = {};
+    [...list].sort((a, b) =>
+      (a.system || '其他').trim().localeCompare((b.system || '其他').trim(), 'zh') ||
+      (a.name || '').localeCompare(b.name || '', 'zh')
+    ).forEach(c => {
+      const sys = (c.system || '其他').trim();
+      if (!groups[sys]) groups[sys] = [];
+      groups[sys].push(c);
+    });
+    return groups;
+  };
+
+  const headerColors = ['#1a73e8', '#e8710a', '#0d904f', '#9334e6', '#d93025', '#188038', '#c5221f', '#1967d2', '#ea8600', '#a142f4'];
+  let colorIdx = 0;
+  const renderCards = (list, withSelectAll) => {
+    const groups = groupBySystem(list);
+    if (!Object.keys(groups).length) return '';
+    let html = '';
+    if (withSelectAll) {
+      html += `<div class="recipient-section-head"><span>常用 SA · ${list.length} 人</span><button type="button" class="btn btn-sm btn-outline" id="btn-select-all-sa" style="font-size:11px;padding:2px 8px;">全选 SA</button></div>`;
+    }
+    html += '<div class="recipient-card-grid">';
+    for (const [system, members] of Object.entries(groups)) {
+      const color = headerColors[colorIdx++ % headerColors.length];
+      html += `<div class="recipient-card"><div class="recipient-card-header" style="background:${color};">${escHtml(system)}</div><div class="recipient-card-body"><div class="recipient-grid">`;
+      members.forEach(m => {
+        const key = contactKey(m);
+        const checked = _selectedContactKeys.has(key);
+        html += `<div class="recipient-grid-item${checked ? ' selected' : ''}" data-key="${escHtml(key)}">` +
+          `<input type="checkbox" value="${escHtml(key)}" class="recipient-checkbox"${checked ? ' checked' : ''}>` +
+          `<span class="recipient-grid-name">${escHtml(m.name || '未知')}</span></div>`;
+      });
+      html += '</div></div></div>';
+    }
+    html += '</div>';
+    return html;
+  };
+
+  let html = '';
+  if (kw) {
+    html += `<div class="recipient-section-head"><span>搜索结果 · ${matched.length} 人</span></div>`;
+    html += matched.length ? (renderCards(saList, false) + renderCards(otherList, false)) : '<div class="empty-hint">无匹配联系人</div>';
+  } else {
+    html += renderCards(saList, true);
+    const allOthers = contacts.filter(c => !isSaContact(c));
+    html += `<button type="button" class="recipient-toggle" id="btn-toggle-others">` +
+      `<span>其他人员 · ${allOthers.length} 人（含 DI、政企客户部及手工联系人）</span>` +
+      `<span>${_recipientUiState.othersExpanded ? '收起 ▴' : '展开 ▾'}</span></button>`;
+    if (_recipientUiState.othersExpanded) html += renderCards(otherList, false);
+  }
+  container.innerHTML = html;
+
+  container.querySelectorAll('.recipient-grid-item').forEach(item => {
+    const key = item.dataset.key;
+    const cb = item.querySelector('input[type="checkbox"]');
+    item.addEventListener('click', (e) => {
+      if (e.target.tagName === 'INPUT') return;
+      cb.checked = !cb.checked;
+      item.classList.toggle('selected', cb.checked);
+      if (cb.checked) _selectedContactKeys.add(key); else _selectedContactKeys.delete(key);
+      _recipientUiState.preselected = false;
+      renderSelectedBar();
+    });
+    cb.addEventListener('change', (e) => {
+      e.stopPropagation();
+      if (e.target.checked) _selectedContactKeys.add(key); else _selectedContactKeys.delete(key);
+      item.classList.toggle('selected', e.target.checked);
+      _recipientUiState.preselected = false;
+      renderSelectedBar();
+    });
+  });
+
+  const allSaBtn = document.getElementById('btn-select-all-sa');
+  if (allSaBtn) {
+    allSaBtn.addEventListener('click', () => {
+      const allChecked = saList.every(c => _selectedContactKeys.has(contactKey(c)));
+      saList.forEach(c => {
+        if (allChecked) _selectedContactKeys.delete(contactKey(c));
+        else _selectedContactKeys.add(contactKey(c));
+      });
+      _recipientUiState.preselected = false;
+      renderRecipientOptions(contacts);
+    });
+    const saSelected = saList.filter(c => _selectedContactKeys.has(contactKey(c))).length;
+    allSaBtn.textContent = saList.length > 0 && saSelected === saList.length ? '取消全选' : '全选 SA';
+  }
+
+  const toggleBtn = document.getElementById('btn-toggle-others');
+  if (toggleBtn) {
+    toggleBtn.addEventListener('click', () => {
+      _recipientUiState.othersExpanded = !_recipientUiState.othersExpanded;
+      renderRecipientOptions(contacts);
+    });
+  }
+
+  renderSelectedBar();
 }
 
 function getSelectedRecipients() {
   const contacts = window._cachedContacts || [];
-  const checkboxes = document.querySelectorAll('.recipient-checkbox:checked');
-  const selected = [];
-  checkboxes.forEach(cb => {
-    const idx = parseInt(cb.value);
-    if (contacts[idx]) selected.push(contacts[idx]);
-  });
-  return selected;
+  return contacts.filter(c => _selectedContactKeys.has(contactKey(c)));
+}
+
+// 采集结果无 SA 字段，改按「上次发送对象」预选（仅预选命中者，可一键取消）
+async function applyHistoryPreselect() {
+  if (_selectedContactKeys.size > 0) return;
+  let lastRecipientEmails = [];
+  try {
+    const store = await chrome.storage.local.get('lastRecipientEmails');
+    lastRecipientEmails = store.lastRecipientEmails || [];
+  } catch (e) {
+    return;
+  }
+  if (!lastRecipientEmails.length) return;
+  const hit = (window._cachedContacts || []).filter(c => lastRecipientEmails.includes(c.email));
+  if (!hit.length) return;
+  hit.forEach(c => _selectedContactKeys.add(contactKey(c)));
+  _recipientUiState.preselected = true;
+  renderRecipientOptions(window._cachedContacts);
 }
 
 // ==================== Excel 导入 ====================
@@ -2812,10 +2867,25 @@ function bindEvents() {
     if (!confirm('确定要清空所有联系人吗？此操作不可恢复。')) return;
     await chrome.storage.local.remove('contacts');
     window._cachedContacts = [];
+    _selectedContactKeys.clear();
+    _recipientUiState.keyword = '';
+    _recipientUiState.othersExpanded = false;
+    _recipientUiState.preselected = false;
+    const searchEl = document.getElementById('recipient-search');
+    if (searchEl) searchEl.value = '';
     renderContactList([]);
     renderRecipientOptions([]);
     showToast('已清空所有联系人', 'success');
   });
+
+  // 收件人搜索（跨全部联系人实时过滤）
+  const recipientSearch = document.getElementById('recipient-search');
+  if (recipientSearch) {
+    recipientSearch.addEventListener('input', (e) => {
+      _recipientUiState.keyword = e.target.value || '';
+      renderRecipientOptions(window._cachedContacts);
+    });
+  }
 
   // 从数据库刷新收件人
   const btnRefresh = document.getElementById('btn-refresh-contacts');

@@ -24,6 +24,7 @@ SA_INFO_DDL = """CREATE TABLE IF NOT EXISTS sa_info (
     system_name VARCHAR(255) DEFAULT NULL COMMENT '系统名称',
     email VARCHAR(255) NOT NULL COMMENT '邮箱',
     wechat_nickname VARCHAR(255) DEFAULT NULL COMMENT '微信昵称',
+    role_hint VARCHAR(64) DEFAULT NULL COMMENT '人员中台身份(如SA/产品经理)；空=手工联系人',
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     UNIQUE KEY uk_sa_system (sa_name, system_name),
     UNIQUE KEY uk_email (email)
@@ -113,6 +114,7 @@ class PluginService:
                 "email": r.email or "",
                 "system": r.system_name or "",
                 "wechatNickname": r.wechat_nickname or "",
+                "roleHint": r.role_hint or "",
             }
             for r in rows
             if r.email and "@" in r.email
@@ -220,6 +222,7 @@ class PluginService:
             name = (s.get("name") or "").strip()
             email = (s.get("email") or "").strip()
             org = (s.get("org_name") or "").strip()
+            role_hint = (s.get("role_hint") or "").strip() or None
             if not name or not email:
                 continue
             try:
@@ -242,6 +245,9 @@ class PluginService:
                     if org and existing.system_name != org:
                         existing.system_name = org
                         changed = True
+                    if existing.role_hint != role_hint:
+                        existing.role_hint = role_hint
+                        changed = True
                     if changed:
                         db.commit()
                         updated += 1
@@ -253,6 +259,7 @@ class PluginService:
                         system_name=org or None,
                         email=email,
                         wechat_nickname="",
+                        role_hint=role_hint,
                     ))
                     db.commit()
                     created += 1
